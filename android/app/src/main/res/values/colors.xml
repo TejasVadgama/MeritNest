@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="meritnest_primary">#142B45</color>
+    <color name="meritnest_secondary">#0D9488</color>
+    <color name="meritnest_achievement">#F4B942</color>
+</resources>

@@ -1,0 +1,156 @@
+import '../../domain/enums/user_role.dart';
+import '../../domain/models/academic_result.dart';
+import '../../domain/models/announcement.dart';
+import '../../domain/models/app_user.dart';
+import '../../domain/models/attendance_record.dart';
+import '../../domain/models/faculty_evaluation.dart';
+import '../../domain/models/fee_record.dart';
+import '../../domain/models/student_profile.dart';
+
+/// Centralized RBAC and data-privacy policy engine.
+///
+/// Mirrors the security rules that must later be deployed to Cloud Firestore
+/// Security Rules. UI navigation hiding is never treated as authorization.
+abstract final class AccessPolicy {
+  /// Whether [user] can view a specific [student] profile.
+  static bool canViewStudent(AppUser user, StudentProfile student) {
+    return switch (user.role) {
+      UserRole.adminHod => true,
+      UserRole.teacherFaculty =>
+        user.authorizedStudentIds.contains(student.id) ||
+            user.authorizedClassIds.contains(student.classId),
+      UserRole.student => user.selfStudentId == student.id,
+      UserRole.parent =>
+        user.linkedStudentIds.contains(student.id) ||
+            student.guardianIds.contains(user.id),
+    };
+  }
+
+  /// Whether [user] can access a record belonging to [studentId] in [classId].
+  static bool canViewStudentRecord(
+    AppUser user, {
+    required String studentId,
+    String? classId,
+  }) {
+    return switch (user.role) {
+      UserRole.adminHod => true,
+      UserRole.teacherFaculty =>
+        user.authorizedStudentIds.contains(studentId) ||
+            (classId != null && user.authorizedClassIds.contains(classId)),
+      UserRole.student => user.selfStudentId == studentId,
+      UserRole.parent => user.linkedStudentIds.contains(studentId),
+    };
+  }
+
+  /// Whether [user] can manage student profiles (create/update/deactivate).
+  static bool canManageStudents(AppUser user) => user.isAdmin;
+
+  /// Whether [user] can mark or update attendance for [classId] / [studentId].
+  static bool canMarkAttendance(
+    AppUser user, {
+    required String classId,
+    required String studentId,
+  }) {
+    return switch (user.role) {
+      UserRole.adminHod => true,
+      UserRole.teacherFaculty =>
+        user.authorizedClassIds.contains(classId) ||
+            user.authorizedStudentIds.contains(studentId),
+      UserRole.student || UserRole.parent => false,
+    };
+  }
+
+  static bool canViewAttendance(AppUser user, AttendanceRecord record) {
+    return canViewStudentRecord(
+      user,
+      studentId: record.studentId,
+      classId: record.classId,
+    );
+  }
+
+  /// Whether [user] can create/edit homework for [classId].
+  static bool canManageHomework(AppUser user, {required String classId}) {
+    return switch (user.role) {
+      UserRole.adminHod => true,
+      UserRole.teacherFaculty => user.authorizedClassIds.contains(classId),
+      UserRole.student || UserRole.parent => false,
+    };
+  }
+
+  /// Fee visibility: Admin/HOD (all), Student (own), Parent (linked child).
+  /// Teachers/Faculty do not have access to student fee ledgers by default.
+  static bool canViewFeeRecord(AppUser user, FeeRecord record) {
+    return switch (user.role) {
+      UserRole.adminHod => true,
+      UserRole.teacherFaculty => false,
+      UserRole.student => user.selfStudentId == record.studentId,
+      UserRole.parent => user.linkedStudentIds.contains(record.studentId),
+    };
+  }
+
+  static bool canManageFees(AppUser user) => user.isAdmin;
+
+  static bool canViewResult(AppUser user, AcademicResult result) {
+    return canViewStudentRecord(
+      user,
+      studentId: result.studentId,
+      classId: result.classId,
+    );
+  }
+
+  static bool canManageResults(
+    AppUser user, {
+    required String classId,
+  }) {
+    return switch (user.role) {
+      UserRole.adminHod => true,
+      UserRole.teacherFaculty => user.authorizedClassIds.contains(classId),
+      UserRole.student || UserRole.parent => false,
+    };
+  }
+
+  /// Whether [user] can create/submit faculty evaluations for [studentId].
+  static bool canSubmitEvaluation(
+    AppUser user, {
+    required String classId,
+    required String studentId,
+  }) {
+    return switch (user.role) {
+      UserRole.adminHod => true,
+      UserRole.teacherFaculty =>
+        user.authorizedClassIds.contains(classId) ||
+            user.authorizedStudentIds.contains(studentId),
+      UserRole.student || UserRole.parent => false,
+    };
+  }
+
+  /// Whether [user] can view a specific [evaluation].
+  static bool canViewEvaluation(AppUser user, FacultyEvaluation evaluation) {
+    if (user.isParent && !evaluation.visibleToParent) return false;
+    return canViewStudentRecord(
+      user,
+      studentId: evaluation.studentId,
+      classId: evaluation.classId,
+    );
+  }
+
+  /// Whether [user] can modify institutional Bronze/Silver/Gold rules.
+  static bool canConfigureClassificationPolicy(AppUser user) => user.isAdmin;
+
+  /// Whether [user] can view an [announcement].
+  static bool canViewAnnouncement(
+    AppUser user,
+    Announcement announcement, {
+    Set<String> userClassIds = const {},
+  }) {
+    if (user.isAdmin) return true;
+    final roleAllowed = announcement.targetRoles.isEmpty ||
+        announcement.targetRoles.contains(user.role);
+    if (!roleAllowed) return false;
+    if (announcement.targetClassIds.isEmpty) return true;
+    return announcement.targetClassIds.any(userClassIds.contains);
+  }
+
+  static bool canPublishAnnouncement(AppUser user) =>
+      user.isAdmin || user.isTeacher;
+}
