@@ -8,7 +8,7 @@ MeritNest is a cross-platform Flutter educational application (Android initial t
 
 ## Core Modules
 
-- **Authentication & Role-Based Access:** Firebase Email/Password sign-in, student-only public registration, password reset, logout, and separated offline Local Demo Workspace.
+- **Authentication & Role-Based Access:** Firebase Email/Password sign-in, student-only public registration, password reset, logout, and persistent offline SQLite session support.
 - **Student Management:** Directory, search (name/roll/ID), class/section/active filters, validated create/edit forms, full profile view, guardian linking, and safe deactivation (no permanent deletion).
 - **Attendance Management:** Batch class marking, editing, date/class filters, summary counts, and SQLite/logic duplicate prevention.
 - **Homework Management:** Create/edit/publish/draft coursework, local text-based student submissions, teacher review & feedback, and draft privacy enforcement.
@@ -73,6 +73,8 @@ flutter build appbundle --release
 - [ARCHITECTURE.md](ARCHITECTURE.md) — Folder structure, RBAC matrix, and classification engine spec.
 - [docs/MERITNEST_SRS.md](docs/MERITNEST_SRS.md) — IEEE-style Software Requirements Specification with diagrams.
 - [docs/TESTING_AND_E2E_GUIDE.md](docs/TESTING_AND_E2E_GUIDE.md) — Automated test summary & 4-role manual live Firebase test procedure.
+- [docs/API_AND_BACKEND_INTEGRATION.md](docs/API_AND_BACKEND_INTEGRATION.md) — Firebase SDK, Auth flow, Firestore collections, SyncEngine & Spark boundaries.
+- [docs/RELEASE_SIGNING_GUIDE.md](docs/RELEASE_SIGNING_GUIDE.md) — Institute upload keystore & Google Play signing guide.
 - [ACCEPTANCE_AUDIT.md](ACCEPTANCE_AUDIT.md) — Requirement-by-requirement acceptance matrix.
 - [ADMIN_PROVISIONING.md](ADMIN_PROVISIONING.md) — Trusted initial Admin/HOD provisioning steps.
 

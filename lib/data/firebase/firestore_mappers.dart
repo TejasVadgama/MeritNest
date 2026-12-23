@@ -83,6 +83,7 @@ abstract final class FirestoreMappers {
         'authorizedClassIds': u.authorizedClassIds.toList(),
         'authorizedStudentIds': u.authorizedStudentIds.toList(),
         'linkedStudentIds': u.linkedStudentIds.toList(),
+        'linkedClassIds': u.linkedClassIds.toList(),
         'selfStudentId': u.selfStudentId,
       };
 
@@ -94,6 +95,7 @@ abstract final class FirestoreMappers {
         authorizedClassIds: _stringSet(m['authorizedClassIds']),
         authorizedStudentIds: _stringSet(m['authorizedStudentIds']),
         linkedStudentIds: _stringSet(m['linkedStudentIds']),
+        linkedClassIds: _stringSet(m['linkedClassIds']),
         selfStudentId: m['selfStudentId'] as String?,
       );
 
@@ -203,6 +205,7 @@ abstract final class FirestoreMappers {
         'id': s.id,
         'homeworkId': s.homeworkId,
         'studentId': s.studentId,
+        'classId': s.classId,
         'status': s.status.name,
         'submissionText': s.submissionText,
         'submittedAt': s.submittedAt != null ? _iso(s.submittedAt!) : null,
@@ -218,6 +221,7 @@ abstract final class FirestoreMappers {
         id: (m['id'] as String?) ?? id,
         homeworkId: (m['homeworkId'] as String?) ?? '',
         studentId: (m['studentId'] as String?) ?? '',
+        classId: (m['classId'] as String?) ?? '',
         status: _enumByName(
           HomeworkStatus.values,
           m['status'],

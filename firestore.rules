@@ -1,8 +1,8 @@
 rules_version = '2';
 
-// MeritNest — Production Cloud Firestore Security Rules
+// MeritNest — Hardened Cloud Firestore Security Rules
 // Mirrors lib/core/security/access_policy.dart server-side.
-// Deploy via: firebase deploy --only firestore:rules
+// Every user-facing query in firestore_repositories.dart MUST align with these rules.
 service cloud.firestore {
   match /databases/{database}/documents {
 
@@ -53,6 +53,12 @@ service cloud.firestore {
       return isParent() && studentId in userDoc().linkedStudentIds;
     }
 
+    function studentOrParentOwnsClass(classId) {
+      return (isStudent() || isParent()) &&
+        ('linkedClassIds' in userDoc()) &&
+        (classId in userDoc().linkedClassIds);
+    }
+
     function canReadStudentRecord(studentId, classId) {
       return isAdmin()
         || teacherOwnsStudent(studentId, classId)
@@ -61,29 +67,41 @@ service cloud.firestore {
     }
 
     // ---------- Users Collection ----------
-    // SECURITY: Users can NEVER elevate their own role or authorization scopes.
+    // SECURITY FIX A:
+    // - Public create restricted strictly to least-privilege 'student' with
+    //   selfStudentId == null and empty privilege arrays and whitelisted keys.
+    // - Self-update restricted strictly to displayName ONLY.
     match /users/{userId} {
       allow read: if isAdmin() || (isSignedIn() && request.auth.uid == userId);
 
-      // Public self-registration is strictly restricted to least-privilege 'student'.
       allow create: if isAdmin() || (
         isSignedIn()
         && request.auth.uid == userId
+        && request.resource.data.keys().hasOnly([
+          'id',
+          'displayName',
+          'email',
+          'role',
+          'authorizedClassIds',
+          'authorizedStudentIds',
+          'linkedStudentIds',
+          'linkedClassIds',
+          'selfStudentId'
+        ])
+        && request.resource.data.id == userId
         && request.resource.data.role == 'student'
+        && request.resource.data.selfStudentId == null
         && request.resource.data.authorizedClassIds.size() == 0
         && request.resource.data.authorizedStudentIds.size() == 0
         && request.resource.data.linkedStudentIds.size() == 0
+        && request.resource.data.linkedClassIds.size() == 0
       );
 
-      // Non-admins may only update displayName; role and scopes are immutable.
       allow update: if isAdmin() || (
         isSignedIn()
         && request.auth.uid == userId
-        && request.resource.data.role == resource.data.role
-        && request.resource.data.authorizedClassIds == resource.data.authorizedClassIds
-        && request.resource.data.authorizedStudentIds == resource.data.authorizedStudentIds
-        && request.resource.data.linkedStudentIds == resource.data.linkedStudentIds
-        && request.resource.data.selfStudentId == resource.data.selfStudentId
+        && request.resource.data.diff(resource.data).affectedKeys()
+          .hasOnly(['displayName'])
       );
 
       allow delete: if isAdmin();
@@ -98,6 +116,7 @@ service cloud.firestore {
     }
 
     // ---------- Attendance ----------
+    // SECURITY FIX E: Preserve immutable studentId and classId on updates.
     match /attendance/{recordId} {
       allow read: if canReadStudentRecord(
         resource.data.studentId,
@@ -109,38 +128,75 @@ service cloud.firestore {
           request.resource.data.classId
         );
       allow update: if isAdmin()
-        || teacherOwnsStudent(resource.data.studentId, resource.data.classId);
+        || (
+          teacherOwnsStudent(resource.data.studentId, resource.data.classId)
+          && request.resource.data.studentId == resource.data.studentId
+          && request.resource.data.classId == resource.data.classId
+        );
       allow delete: if isAdmin();
     }
 
     // ---------- Homework ----------
+    // SECURITY FIX B: Student & Parent reads restricted strictly to published
+    // homework belonging to their authorized/linked classId.
     match /homework/{homeworkId} {
       allow read: if isAdmin()
         || teacherOwnsClass(resource.data.classId)
         || (
           resource.data.isPublished == true
-          && (isStudent() || isParent())
+          && studentOrParentOwnsClass(resource.data.classId)
         );
       allow create: if isAdmin()
         || teacherOwnsClass(request.resource.data.classId);
       allow update: if isAdmin()
-        || teacherOwnsClass(resource.data.classId);
+        || (
+          teacherOwnsClass(resource.data.classId)
+          && request.resource.data.classId == resource.data.classId
+        );
       allow delete: if isAdmin();
     }
 
     // ---------- Homework Submissions ----------
+    // SECURITY FIX C:
+    // - Teachers can only read/review submissions for assigned classes.
+    // - Students cannot forge teacher feedback or 'reviewed' status.
+    // - Immutable studentId, homeworkId, and classId relationships.
     match /homework_submissions/{submissionId} {
       allow read: if isAdmin()
-        || isTeacher()
+        || teacherOwnsClass(resource.data.classId)
         || isOwnStudent(resource.data.studentId)
         || isLinkedParent(resource.data.studentId);
-      allow create, update: if isOwnStudent(request.resource.data.studentId)
-        || isAdmin()
-        || isTeacher();
+
+      allow create: if isAdmin()
+        || teacherOwnsClass(request.resource.data.classId)
+        || (
+          isOwnStudent(request.resource.data.studentId)
+          && studentOrParentOwnsClass(request.resource.data.classId)
+          && request.resource.data.status == 'submitted'
+          && request.resource.data.feedback == ''
+        );
+
+      allow update: if isAdmin()
+        || (
+          teacherOwnsClass(resource.data.classId)
+          && request.resource.data.studentId == resource.data.studentId
+          && request.resource.data.homeworkId == resource.data.homeworkId
+          && request.resource.data.classId == resource.data.classId
+        )
+        || (
+          isOwnStudent(resource.data.studentId)
+          && request.resource.data.studentId == resource.data.studentId
+          && request.resource.data.homeworkId == resource.data.homeworkId
+          && request.resource.data.classId == resource.data.classId
+          && request.resource.data.status == 'submitted'
+          && request.resource.data.feedback == resource.data.feedback
+        );
+
       allow delete: if isAdmin();
     }
 
     // ---------- Academic Results ----------
+    // SECURITY FIX E: Preserve studentId/classId on updates + numeric bounds.
     match /results/{resultId} {
       allow read: if canReadStudentRecord(
         resource.data.studentId,
@@ -156,6 +212,8 @@ service cloud.firestore {
       allow update: if isAdmin()
         || (
           teacherOwnsClass(resource.data.classId)
+          && request.resource.data.studentId == resource.data.studentId
+          && request.resource.data.classId == resource.data.classId
           && request.resource.data.maxMarks > 0
           && request.resource.data.marksObtained >= 0
           && request.resource.data.marksObtained <= request.resource.data.maxMarks
@@ -177,7 +235,9 @@ service cloud.firestore {
     }
 
     // ---------- Faculty Evaluations ----------
-    // SECURITY: Draft evaluations are NEVER visible to students or parents.
+    // SECURITY: Draft evaluations NEVER visible to students or parents;
+    // teachers cannot impersonate or overwrite another evaluator's record;
+    // studentId, classId, and evaluatorUserId are immutable on update.
     match /evaluations/{evalId} {
       allow read: if isAdmin()
         || teacherOwnsStudent(resource.data.studentId, resource.data.classId)
@@ -191,12 +251,21 @@ service cloud.firestore {
           && isLinkedParent(resource.data.studentId)
         );
       allow create: if isAdmin()
-        || teacherOwnsStudent(
-          request.resource.data.studentId,
-          request.resource.data.classId
+        || (
+          teacherOwnsStudent(
+            request.resource.data.studentId,
+            request.resource.data.classId
+          )
+          && request.resource.data.evaluatorUserId == request.auth.uid
         );
       allow update: if isAdmin()
-        || teacherOwnsStudent(resource.data.studentId, resource.data.classId);
+        || (
+          teacherOwnsStudent(resource.data.studentId, resource.data.classId)
+          && resource.data.evaluatorUserId == request.auth.uid
+          && request.resource.data.evaluatorUserId == resource.data.evaluatorUserId
+          && request.resource.data.studentId == resource.data.studentId
+          && request.resource.data.classId == resource.data.classId
+        );
       allow delete: if isAdmin();
     }
 
@@ -214,7 +283,7 @@ service cloud.firestore {
     }
 
     // ---------- Announcements ----------
-    // SECURITY: Draft and archived announcements are hidden from non-admins.
+    // SECURITY FIX D: Enforce BOTH targetRoles AND targetClassIds.
     match /announcements/{announcementId} {
       allow read: if isAdmin()
         || (
@@ -224,6 +293,11 @@ service cloud.firestore {
           && (
             resource.data.targetRoles.size() == 0
             || userDoc().role in resource.data.targetRoles
+          )
+          && (
+            resource.data.targetClassIds.size() == 0
+            || (isTeacher() && resource.data.targetClassIds.hasAny(userDoc().authorizedClassIds))
+            || ((isStudent() || isParent()) && ('linkedClassIds' in userDoc()) && resource.data.targetClassIds.hasAny(userDoc().linkedClassIds))
           )
         );
       allow create, update, delete: if isAdmin();

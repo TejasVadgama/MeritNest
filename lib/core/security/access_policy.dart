@@ -160,6 +160,26 @@ abstract final class AccessPolicy {
     };
   }
 
+  /// Whether [user] can create or update a specific evaluation record without
+  /// impersonating or overwriting another teacher's evaluation.
+  static bool canModifyEvaluation(
+    AppUser user, {
+    required String classId,
+    required String studentId,
+    required String evaluatorUserId,
+    String? existingEvaluatorUserId,
+  }) {
+    if (user.isAdmin) return true;
+    if (!canSubmitEvaluation(user, classId: classId, studentId: studentId)) {
+      return false;
+    }
+    if (evaluatorUserId != user.id) return false;
+    if (existingEvaluatorUserId != null && existingEvaluatorUserId != user.id) {
+      return false;
+    }
+    return true;
+  }
+
   /// Whether [user] can view a specific [evaluation].
   ///
   /// Students and parents NEVER see draft/unreleased faculty evaluations.

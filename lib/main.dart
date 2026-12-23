@@ -12,11 +12,10 @@ import 'data/sync/sync_engine.dart';
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
 
-  // Safely initialize Firebase using lib/firebase_options.dart (meritnest-77d0b).
-  // Falls back cleanly to local SQLite mode if offline or initialization fails.
+  // 1. Safely initialize Firebase using lib/firebase_options.dart (meritnest-77d0b).
   final firebaseReady = await FirebaseBootstrap.initializeIfConfigured();
 
-  // Open persistent local SQLite database (v2 with sync_queue) and hydrate.
+  // 2. Open persistent local SQLite database (v2 with sync_queue) and hydrate.
   final database = await MeritNestDatabase.open();
   final store = SqliteLocalStore(database);
   final syncEngine = SyncEngine(
@@ -31,6 +30,11 @@ Future<void> main() async {
     syncEngine: syncEngine,
   );
   await controller.hydrateFromStore();
+
+  // 3. Restore any existing Firebase Auth session and pull authorized cloud data.
+  if (firebaseReady) {
+    await controller.restoreFirebaseSession();
+  }
 
   runApp(MeritNestApp(controller: controller));
 }

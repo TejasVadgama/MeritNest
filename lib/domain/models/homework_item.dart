@@ -68,6 +68,7 @@ class HomeworkSubmission {
     required this.homeworkId,
     required this.studentId,
     required this.status,
+    this.classId = '',
     this.submissionText = '',
     this.submittedAt,
     this.feedback = '',
@@ -77,6 +78,7 @@ class HomeworkSubmission {
   final String id;
   final String homeworkId;
   final String studentId;
+  final String classId;
   final HomeworkStatus status;
   final String submissionText;
   final DateTime? submittedAt;
@@ -87,6 +89,7 @@ class HomeworkSubmission {
     String? id,
     String? homeworkId,
     String? studentId,
+    String? classId,
     HomeworkStatus? status,
     String? submissionText,
     DateTime? submittedAt,
@@ -97,6 +100,7 @@ class HomeworkSubmission {
       id: id ?? this.id,
       homeworkId: homeworkId ?? this.homeworkId,
       studentId: studentId ?? this.studentId,
+      classId: classId ?? this.classId,
       status: status ?? this.status,
       submissionText: submissionText ?? this.submissionText,
       submittedAt: submittedAt ?? this.submittedAt,

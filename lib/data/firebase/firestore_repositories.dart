@@ -28,14 +28,25 @@ abstract final class FirestoreCollections {
   static const announcements = 'announcements';
 }
 
-/// Async Cloud Firestore repositories enforcing [AccessPolicy] client-side
-/// in addition to server-side `firestore.rules`.
+/// Splits a set into chunks of at most [maxChunk] (Firestore `whereIn` limit).
+List<List<String>> _chunksOf(Set<String> items, {int maxChunk = 10}) {
+  final list = items.toList();
+  final chunks = <List<String>>[];
+  for (var i = 0; i < list.length; i += maxChunk) {
+    final end = (i + maxChunk < list.length) ? i + maxChunk : list.length;
+    chunks.add(list.sublist(i, end));
+  }
+  return chunks;
+}
+
+/// Scoped Cloud Firestore repositories enforcing server-side rule alignment.
+///
+/// Non-admin queries NEVER scan entire collections.
 class FirestoreStudentRepository {
   FirestoreStudentRepository({FirebaseFirestore? firestore})
       : _db = firestore ?? FirebaseFirestore.instance;
 
   final FirebaseFirestore _db;
-
   CollectionReference<Map<String, Object?>> get _col =>
       _db.collection(FirestoreCollections.students);
 
@@ -43,9 +54,42 @@ class FirestoreStudentRepository {
     AppUser user, {
     bool includeInactive = true,
   }) async {
-    final snap = await _col.get();
-    return snap.docs
-        .map((d) => FirestoreMappers.studentFromMap(d.id, d.data()))
+    final byId = <String, StudentProfile>{};
+
+    if (user.isAdmin) {
+      final snap = await _col.get();
+      for (final d in snap.docs) {
+        byId[d.id] = FirestoreMappers.studentFromMap(d.id, d.data());
+      }
+    } else if (user.isTeacher) {
+      for (final chunk in _chunksOf(user.authorizedClassIds)) {
+        final snap = await _col.where('classId', whereIn: chunk).get();
+        for (final d in snap.docs) {
+          byId[d.id] = FirestoreMappers.studentFromMap(d.id, d.data());
+        }
+      }
+      for (final sid in user.authorizedStudentIds) {
+        if (byId.containsKey(sid)) continue;
+        final doc = await _col.doc(sid).get();
+        if (doc.exists && doc.data() != null) {
+          byId[doc.id] = FirestoreMappers.studentFromMap(doc.id, doc.data()!);
+        }
+      }
+    } else if (user.isStudent && user.selfStudentId != null) {
+      final doc = await _col.doc(user.selfStudentId!).get();
+      if (doc.exists && doc.data() != null) {
+        byId[doc.id] = FirestoreMappers.studentFromMap(doc.id, doc.data()!);
+      }
+    } else if (user.isParent) {
+      for (final sid in user.linkedStudentIds) {
+        final doc = await _col.doc(sid).get();
+        if (doc.exists && doc.data() != null) {
+          byId[doc.id] = FirestoreMappers.studentFromMap(doc.id, doc.data()!);
+        }
+      }
+    }
+
+    return byId.values
         .where(
           (s) =>
               AccessPolicy.canViewStudent(user, s) &&
@@ -98,14 +142,47 @@ class FirestoreAttendanceRepository {
       : _db = firestore ?? FirebaseFirestore.instance;
 
   final FirebaseFirestore _db;
-
   CollectionReference<Map<String, Object?>> get _col =>
       _db.collection(FirestoreCollections.attendance);
 
   Future<List<AttendanceRecord>> fetchVisibleTo(AppUser user) async {
-    final snap = await _col.get();
-    return snap.docs
-        .map((d) => FirestoreMappers.attendanceFromMap(d.id, d.data()))
+    final byId = <String, AttendanceRecord>{};
+
+    if (user.isAdmin) {
+      final snap = await _col.get();
+      for (final d in snap.docs) {
+        byId[d.id] = FirestoreMappers.attendanceFromMap(d.id, d.data());
+      }
+    } else if (user.isTeacher) {
+      for (final chunk in _chunksOf(user.authorizedClassIds)) {
+        final snap = await _col.where('classId', whereIn: chunk).get();
+        for (final d in snap.docs) {
+          byId[d.id] = FirestoreMappers.attendanceFromMap(d.id, d.data());
+        }
+      }
+      for (final chunk in _chunksOf(user.authorizedStudentIds)) {
+        final snap = await _col.where('studentId', whereIn: chunk).get();
+        for (final d in snap.docs) {
+          byId[d.id] = FirestoreMappers.attendanceFromMap(d.id, d.data());
+        }
+      }
+    } else if (user.isStudent && user.selfStudentId != null) {
+      final snap = await _col
+          .where('studentId', isEqualTo: user.selfStudentId!)
+          .get();
+      for (final d in snap.docs) {
+        byId[d.id] = FirestoreMappers.attendanceFromMap(d.id, d.data());
+      }
+    } else if (user.isParent) {
+      for (final chunk in _chunksOf(user.linkedStudentIds)) {
+        final snap = await _col.where('studentId', whereIn: chunk).get();
+        for (final d in snap.docs) {
+          byId[d.id] = FirestoreMappers.attendanceFromMap(d.id, d.data());
+        }
+      }
+    }
+
+    return byId.values
         .where((r) => AccessPolicy.canViewAttendance(user, r))
         .toList();
   }
@@ -151,7 +228,6 @@ class FirestoreHomeworkRepository {
       : _db = firestore ?? FirebaseFirestore.instance;
 
   final FirebaseFirestore _db;
-
   CollectionReference<Map<String, Object?>> get _hwCol =>
       _db.collection(FirestoreCollections.homework);
   CollectionReference<Map<String, Object?>> get _subCol =>
@@ -161,14 +237,39 @@ class FirestoreHomeworkRepository {
     AppUser user, {
     Set<String> userClassIds = const {},
   }) async {
-    final snap = await _hwCol.get();
-    return snap.docs
-        .map((d) => FirestoreMappers.homeworkFromMap(d.id, d.data()))
+    final byId = <String, HomeworkItem>{};
+
+    if (user.isAdmin) {
+      final snap = await _hwCol.get();
+      for (final d in snap.docs) {
+        byId[d.id] = FirestoreMappers.homeworkFromMap(d.id, d.data());
+      }
+    } else if (user.isTeacher) {
+      for (final chunk in _chunksOf(user.authorizedClassIds)) {
+        final snap = await _hwCol.where('classId', whereIn: chunk).get();
+        for (final d in snap.docs) {
+          byId[d.id] = FirestoreMappers.homeworkFromMap(d.id, d.data());
+        }
+      }
+    } else {
+      final classes = {...user.linkedClassIds, ...userClassIds};
+      for (final chunk in _chunksOf(classes)) {
+        final snap = await _hwCol
+            .where('classId', whereIn: chunk)
+            .where('isPublished', isEqualTo: true)
+            .get();
+        for (final d in snap.docs) {
+          byId[d.id] = FirestoreMappers.homeworkFromMap(d.id, d.data());
+        }
+      }
+    }
+
+    return byId.values
         .where(
           (i) => AccessPolicy.canViewHomework(
             user,
             i,
-            userClassIds: userClassIds,
+            userClassIds: {...user.linkedClassIds, ...userClassIds},
           ),
         )
         .toList();
@@ -192,14 +293,64 @@ class FirestoreHomeworkRepository {
 
   Future<List<HomeworkSubmission>> fetchSubmissionsFor(
     AppUser user,
-    String homeworkId,
-  ) async {
-    final snap =
-        await _subCol.where('homeworkId', isEqualTo: homeworkId).get();
-    return snap.docs
-        .map((d) => FirestoreMappers.submissionFromMap(d.id, d.data()))
+    String homeworkId, {
+    String? classId,
+  }) async {
+    final byId = <String, HomeworkSubmission>{};
+
+    if (user.isAdmin) {
+      final snap =
+          await _subCol.where('homeworkId', isEqualTo: homeworkId).get();
+      for (final d in snap.docs) {
+        byId[d.id] = FirestoreMappers.submissionFromMap(d.id, d.data());
+      }
+    } else if (user.isTeacher) {
+      if (classId != null && user.authorizedClassIds.contains(classId)) {
+        final snap = await _subCol
+            .where('homeworkId', isEqualTo: homeworkId)
+            .where('classId', isEqualTo: classId)
+            .get();
+        for (final d in snap.docs) {
+          byId[d.id] = FirestoreMappers.submissionFromMap(d.id, d.data());
+        }
+      } else {
+        for (final chunk in _chunksOf(user.authorizedClassIds)) {
+          final snap = await _subCol
+              .where('homeworkId', isEqualTo: homeworkId)
+              .where('classId', whereIn: chunk)
+              .get();
+          for (final d in snap.docs) {
+            byId[d.id] = FirestoreMappers.submissionFromMap(d.id, d.data());
+          }
+        }
+      }
+    } else if (user.isStudent && user.selfStudentId != null) {
+      final snap = await _subCol
+          .where('homeworkId', isEqualTo: homeworkId)
+          .where('studentId', isEqualTo: user.selfStudentId!)
+          .get();
+      for (final d in snap.docs) {
+        byId[d.id] = FirestoreMappers.submissionFromMap(d.id, d.data());
+      }
+    } else if (user.isParent) {
+      for (final chunk in _chunksOf(user.linkedStudentIds)) {
+        final snap = await _subCol
+            .where('homeworkId', isEqualTo: homeworkId)
+            .where('studentId', whereIn: chunk)
+            .get();
+        for (final d in snap.docs) {
+          byId[d.id] = FirestoreMappers.submissionFromMap(d.id, d.data());
+        }
+      }
+    }
+
+    return byId.values
         .where(
-          (s) => AccessPolicy.canViewStudentRecord(user, studentId: s.studentId),
+          (s) => AccessPolicy.canViewStudentRecord(
+            user,
+            studentId: s.studentId,
+            classId: s.classId.isEmpty ? null : s.classId,
+          ),
         )
         .toList();
   }
@@ -214,7 +365,7 @@ class FirestoreHomeworkRepository {
       actor,
       studentId: submission.studentId,
       classId: classId,
-      userClassIds: userClassIds,
+      userClassIds: {...actor.linkedClassIds, ...userClassIds},
     )) {
       throw const AccessDeniedException(
         'Only the assigned student may submit this homework.',
@@ -225,9 +376,11 @@ class FirestoreHomeworkRepository {
         'Enter your submission text before submitting.',
       );
     }
-    await _subCol
-        .doc(submission.id)
-        .set(FirestoreMappers.submissionToMap(submission));
+    await _subCol.doc(submission.id).set(
+          FirestoreMappers.submissionToMap(
+            submission.copyWith(classId: classId),
+          ),
+        );
   }
 }
 
@@ -236,16 +389,41 @@ class FirestoreResultRepository {
       : _db = firestore ?? FirebaseFirestore.instance;
 
   final FirebaseFirestore _db;
-
   CollectionReference<Map<String, Object?>> get _col =>
       _db.collection(FirestoreCollections.results);
 
   Future<List<AcademicResult>> fetchVisibleTo(AppUser user) async {
-    final snap = await _col.get();
-    return snap.docs
-        .map((d) => FirestoreMappers.resultFromMap(d.id, d.data()))
-        .where((r) => AccessPolicy.canViewResult(user, r))
-        .toList();
+    final byId = <String, AcademicResult>{};
+
+    if (user.isAdmin) {
+      final snap = await _col.get();
+      for (final d in snap.docs) {
+        byId[d.id] = FirestoreMappers.resultFromMap(d.id, d.data());
+      }
+    } else if (user.isTeacher) {
+      for (final chunk in _chunksOf(user.authorizedClassIds)) {
+        final snap = await _col.where('classId', whereIn: chunk).get();
+        for (final d in snap.docs) {
+          byId[d.id] = FirestoreMappers.resultFromMap(d.id, d.data());
+        }
+      }
+    } else if (user.isStudent && user.selfStudentId != null) {
+      final snap = await _col
+          .where('studentId', isEqualTo: user.selfStudentId!)
+          .get();
+      for (final d in snap.docs) {
+        byId[d.id] = FirestoreMappers.resultFromMap(d.id, d.data());
+      }
+    } else if (user.isParent) {
+      for (final chunk in _chunksOf(user.linkedStudentIds)) {
+        final snap = await _col.where('studentId', whereIn: chunk).get();
+        for (final d in snap.docs) {
+          byId[d.id] = FirestoreMappers.resultFromMap(d.id, d.data());
+        }
+      }
+    }
+
+    return byId.values.where((r) => AccessPolicy.canViewResult(user, r)).toList();
   }
 
   Future<void> save(AppUser actor, AcademicResult result) async {
@@ -270,15 +448,35 @@ class FirestoreFeeRepository {
       : _db = firestore ?? FirebaseFirestore.instance;
 
   final FirebaseFirestore _db;
-
   CollectionReference<Map<String, Object?>> get _col =>
       _db.collection(FirestoreCollections.fees);
 
   Future<List<FeeRecord>> fetchVisibleTo(AppUser user) async {
     if (user.isTeacher) return const [];
-    final snap = await _col.get();
-    return snap.docs
-        .map((d) => FirestoreMappers.feeFromMap(d.id, d.data()))
+    final byId = <String, FeeRecord>{};
+
+    if (user.isAdmin) {
+      final snap = await _col.get();
+      for (final d in snap.docs) {
+        byId[d.id] = FirestoreMappers.feeFromMap(d.id, d.data());
+      }
+    } else if (user.isStudent && user.selfStudentId != null) {
+      final snap = await _col
+          .where('studentId', isEqualTo: user.selfStudentId!)
+          .get();
+      for (final d in snap.docs) {
+        byId[d.id] = FirestoreMappers.feeFromMap(d.id, d.data());
+      }
+    } else if (user.isParent) {
+      for (final chunk in _chunksOf(user.linkedStudentIds)) {
+        final snap = await _col.where('studentId', whereIn: chunk).get();
+        for (final d in snap.docs) {
+          byId[d.id] = FirestoreMappers.feeFromMap(d.id, d.data());
+        }
+      }
+    }
+
+    return byId.values
         .where((r) => AccessPolicy.canViewFeeRecord(user, r))
         .toList();
   }
@@ -303,7 +501,6 @@ class FirestoreEvaluationRepository {
       : _db = firestore ?? FirebaseFirestore.instance;
 
   final FirebaseFirestore _db;
-
   DocumentReference<Map<String, Object?>> get _policyDoc =>
       _db.collection(FirestoreCollections.policyCurrent).doc('active');
   CollectionReference<Map<String, Object?>> get _historyCol =>
@@ -346,9 +543,48 @@ class FirestoreEvaluationRepository {
   }
 
   Future<List<FacultyEvaluation>> fetchVisibleTo(AppUser user) async {
-    final snap = await _evalCol.get();
-    return snap.docs
-        .map((d) => FirestoreMappers.evaluationFromMap(d.id, d.data()))
+    final byId = <String, FacultyEvaluation>{};
+
+    if (user.isAdmin) {
+      final snap = await _evalCol.get();
+      for (final d in snap.docs) {
+        byId[d.id] = FirestoreMappers.evaluationFromMap(d.id, d.data());
+      }
+    } else if (user.isTeacher) {
+      for (final chunk in _chunksOf(user.authorizedClassIds)) {
+        final snap = await _evalCol.where('classId', whereIn: chunk).get();
+        for (final d in snap.docs) {
+          byId[d.id] = FirestoreMappers.evaluationFromMap(d.id, d.data());
+        }
+      }
+      for (final chunk in _chunksOf(user.authorizedStudentIds)) {
+        final snap = await _evalCol.where('studentId', whereIn: chunk).get();
+        for (final d in snap.docs) {
+          byId[d.id] = FirestoreMappers.evaluationFromMap(d.id, d.data());
+        }
+      }
+    } else if (user.isStudent && user.selfStudentId != null) {
+      final snap = await _evalCol
+          .where('studentId', isEqualTo: user.selfStudentId!)
+          .where('status', whereIn: const ['completed', 'incomplete'])
+          .get();
+      for (final d in snap.docs) {
+        byId[d.id] = FirestoreMappers.evaluationFromMap(d.id, d.data());
+      }
+    } else if (user.isParent) {
+      for (final chunk in _chunksOf(user.linkedStudentIds)) {
+        final snap = await _evalCol
+            .where('studentId', whereIn: chunk)
+            .where('visibleToParent', isEqualTo: true)
+            .where('status', whereIn: const ['completed', 'incomplete'])
+            .get();
+        for (final d in snap.docs) {
+          byId[d.id] = FirestoreMappers.evaluationFromMap(d.id, d.data());
+        }
+      }
+    }
+
+    return byId.values
         .where((e) => AccessPolicy.canViewEvaluation(user, e))
         .toList();
   }
@@ -363,6 +599,22 @@ class FirestoreEvaluationRepository {
         'Not authorized to submit evaluations for this student.',
       );
     }
+    final existing = await _evalCol.doc(evaluation.id).get();
+    final existingData = existing.data();
+    final existingEvaluator = existing.exists && existingData != null
+        ? existingData['evaluatorUserId'] as String?
+        : null;
+    if (!AccessPolicy.canModifyEvaluation(
+      actor,
+      classId: evaluation.classId,
+      studentId: evaluation.studentId,
+      evaluatorUserId: evaluation.evaluatorUserId,
+      existingEvaluatorUserId: existingEvaluator,
+    )) {
+      throw const AccessDeniedException(
+        'Teachers may only create or update their own evaluations.',
+      );
+    }
     await _evalCol
         .doc(evaluation.id)
         .set(FirestoreMappers.evaluationToMap(evaluation));
@@ -374,7 +626,6 @@ class FirestoreAnnouncementRepository {
       : _db = firestore ?? FirebaseFirestore.instance;
 
   final FirebaseFirestore _db;
-
   CollectionReference<Map<String, Object?>> get _col =>
       _db.collection(FirestoreCollections.announcements);
 
@@ -382,14 +633,32 @@ class FirestoreAnnouncementRepository {
     AppUser user, {
     Set<String> userClassIds = const {},
   }) async {
-    final snap = await _col.get();
-    return snap.docs
-        .map((d) => FirestoreMappers.announcementFromMap(d.id, d.data()))
+    final effectiveClasses = user.isTeacher
+        ? user.authorizedClassIds
+        : {...user.linkedClassIds, ...userClassIds};
+
+    final byId = <String, Announcement>{};
+    if (user.isAdmin) {
+      final snap = await _col.get();
+      for (final d in snap.docs) {
+        byId[d.id] = FirestoreMappers.announcementFromMap(d.id, d.data());
+      }
+    } else {
+      final snap = await _col
+          .where('isPublished', isEqualTo: true)
+          .where('isArchived', isEqualTo: false)
+          .get();
+      for (final d in snap.docs) {
+        byId[d.id] = FirestoreMappers.announcementFromMap(d.id, d.data());
+      }
+    }
+
+    return byId.values
         .where(
           (a) => AccessPolicy.canViewAnnouncement(
             user,
             a,
-            userClassIds: userClassIds,
+            userClassIds: effectiveClasses,
           ),
         )
         .toList();

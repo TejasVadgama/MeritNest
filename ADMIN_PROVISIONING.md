@@ -1,57 +1,56 @@
-# MeritNest — Initial Admin / HOD Provisioning Guide
+# MeritNest — Four-Role Account Provisioning Guide
 
-**Firebase Project:** `meritnest-77d0b`  
-**Region:** `asia-south1` (Mumbai)  
-**Plan:** Spark (Free)  
+**Firebase Project:** `meritnest-77d0b` (`asia-south1`, Spark Free Plan)
 **Android Package:** `com.meritnest.app`
 
-> **Security Rule:** Public self-registration in MeritNest **always** creates a least-privileged `student` account. Never place Firebase Admin SDK credentials or service-account private keys inside the Flutter application.
+> **Security Rule:** Public registration in MeritNest ALWAYS creates a least-privileged `student` account with `selfStudentId: null` and empty scope arrays. Users can never elevate their own roles or relationship scopes. Never embed Firebase Admin SDK credentials or weak default passwords in the app or documentation.
 
 ---
 
-## Step 1 — Create the Initial Authentication Account
+## Required Fields in `users/{uid}`
 
-1. Open the **Firebase Console** → select project **`meritnest-77d0b`**.
-2. Go to **Build → Authentication → Users**.
-3. Click **Add user**.
-4. Enter the institutional HOD/Admin email address and a strong temporary password.
-5. Click **Add user** and copy the generated **User UID**.
+Every account requires a document in Cloud Firestore under `users/{firebaseUid}`:
 
-## Step 2 — Create the Trusted Admin/HOD Profile in Cloud Firestore
-
-1. Go to **Build → Firestore Database → Data**.
-2. Open (or start) the **`users`** collection.
-3. Click **Add document**.
-4. Set **Document ID** to the exact **User UID** copied in Step 1.
-5. Add the following fields:
-
-| Field | Type | Value |
-| :--- | :--- | :--- |
-| `id` | `string` | `<paste the exact User UID>` |
-| `displayName` | `string` | `<Admin / HOD full name>` |
-| `email` | `string` | `<exact email from Step 1>` |
-| `role` | `string` | `adminHod` |
-| `authorizedClassIds` | `array` | `[]` |
-| `authorizedStudentIds` | `array` | `[]` |
-| `linkedStudentIds` | `array` | `[]` |
-| `selfStudentId` | `null` | `null` |
-
-6. Click **Save**.
-
-## Step 3 — Verify Authorized Access
-
-1. Sign in with the created email/password in MeritNest.
-2. Confirm the app loads `role: adminHod` from `users/{uid}` and grants access to:
-   - Student Management (create/edit/deactivate)
-   - Classification Policy Editor (configure & approve thresholds)
-   - Fee Records management
-   - Announcements management (create/publish/archive)
-3. Provision Teacher (`teacherFaculty` with `authorizedClassIds`) and Parent (`parent` with `linkedStudentIds`) profiles using the same trusted Console workflow.
+| Field | Type | Principal / HOD | Teacher / Faculty | Student | Parent |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| `id` | `string` | `<uid>` | `<uid>` | `<uid>` | `<uid>` |
+| `displayName` | `string` | Full name | Full name | Full name | Full name |
+| `email` | `string` | Auth email | Auth email | Auth email | Auth email |
+| `role` | `string` | `adminHod` | `teacherFaculty` | `student` | `parent` |
+| `authorizedClassIds` | `array<string>` | `[]` | `["cls-10a"]` | `[]` | `[]` |
+| `authorizedStudentIds` | `array<string>` | `[]` | `[]` (or explicit IDs) | `[]` | `[]` |
+| `linkedStudentIds` | `array<string>` | `[]` | `[]` | `[]` | `["STU-001"]` |
+| `linkedClassIds` | `array<string>` | `[]` | `[]` | `["cls-10a"]` | `["cls-10a"]` |
+| `selfStudentId` | `string \| null` | `null` | `null` | `"STU-001"` | `null` |
 
 ---
 
-## Firestore Rules & Indexes Deployment
+## Step-by-Step Provisioning
 
-```bash
-firebase deploy --only firestore:rules,firestore:indexes --project meritnest-77d0b
-```
+### 1. Initial Principal / HOD (`adminHod`)
+1. Firebase Console → `meritnest-77d0b` → **Authentication → Users → Add user**.
+2. Copy the generated **UID**.
+3. **Firestore Database → Data → `users` → Add document** with Document ID = `<UID>` and `role: "adminHod"`.
+4. Sign in via MeritNest to verify full institutional access.
+
+### 2. Student Profile & Linking (`student`)
+1. Student signs up using the public **Register** tab (creates `users/{uid}` with `role: "student"`, `selfStudentId: null`, all scope arrays empty).
+2. Admin/HOD creates the official student record in **`students/{STU-ID}`** (e.g., `classId: "cls-10a"`).
+3. In Firebase Console (trusted Admin action), update `users/{studentUid}`:
+   - `selfStudentId: "STU-ID"`
+   - `linkedClassIds: ["cls-10a"]`
+
+### 3. Teacher / Faculty (`teacherFaculty`)
+1. Create the Auth user in Firebase Console.
+2. Create `users/{teacherUid}` with `role: "teacherFaculty"` and `authorizedClassIds: ["cls-10a", ...]` (never grant empty/unscoped fee access — teachers are always blocked from `fees`).
+
+### 4. Parent / Guardian (`parent`)
+1. Create the Auth user in Firebase Console.
+2. Create `users/{parentUid}` with:
+   - `role: "parent"`
+   - `linkedStudentIds: ["STU-ID"]`
+   - `linkedClassIds: ["cls-10a"]` (must match the linked student's class IDs for rule-safe homework & announcement reads)
+
+### 5. Deactivating an Account
+1. Disable the user in **Authentication → Users** (prevents future logins immediately).
+2. For students, deactivate `students/{STU-ID}` (`isActive: false`) instead of deleting to preserve academic audit history.

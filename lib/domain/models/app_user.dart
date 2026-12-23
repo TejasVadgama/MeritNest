@@ -10,6 +10,7 @@ class AppUser {
     this.authorizedClassIds = const {},
     this.authorizedStudentIds = const {},
     this.linkedStudentIds = const {},
+    this.linkedClassIds = const {},
     this.selfStudentId,
   });
 
@@ -26,6 +27,10 @@ class AppUser {
 
   /// Student IDs linked to a parent account.
   final Set<String> linkedStudentIds;
+
+  /// Server/Admin-provisioned class IDs for a student or linked parent's
+  /// children, enabling rule-safe scoped Firestore queries.
+  final Set<String> linkedClassIds;
 
   /// Student profile ID for a student user.
   final String? selfStudentId;

@@ -10,9 +10,11 @@ import '../../core/widgets/metric_card.dart';
 import '../../core/widgets/section_header.dart';
 import '../../core/widgets/tier_badge.dart';
 import '../../domain/enums/evaluation_enums.dart';
+import '../../domain/enums/record_enums.dart';
 import '../../domain/enums/user_role.dart';
 
-/// Role-tailored overview dashboard backed by live repository queries.
+/// Role-tailored institutional dashboard powered exclusively by authorized
+/// live repository records.
 class DashboardScreen extends StatelessWidget {
   const DashboardScreen({
     super.key,
@@ -28,14 +30,26 @@ class DashboardScreen extends StatelessWidget {
     final theme = Theme.of(context);
 
     final userClassIds = controller.classIdsForCurrentUser();
-    final studentsCount = controller.studentRepository.listVisibleTo(user).length;
-    final attendanceCount =
-        controller.attendanceRepository.listVisibleTo(user).length;
-    final homeworkCount = controller.homeworkRepository
-        .listItemsVisibleTo(user, userClassIds: userClassIds)
-        .length;
+    final students = controller.studentRepository.listVisibleTo(user);
+    final activeClasses = students.map((s) => s.classId).toSet().length;
+    final attendance = controller.attendanceRepository.listVisibleTo(user);
+    final homework = controller.homeworkRepository
+        .listItemsVisibleTo(user, userClassIds: userClassIds);
     final evaluations = controller.evaluationRepository.listVisibleTo(user);
-    final evaluationsCount = evaluations.length;
+    final results = controller.resultRepository.listVisibleTo(user);
+    final fees = controller.feeRepository.listVisibleTo(user);
+    final announcements = controller.announcementRepository
+        .listVisibleTo(user, userClassIds: userClassIds)
+        .toList()
+      ..sort((a, b) => b.createdAt.compareTo(a.createdAt));
+
+    final config = controller.evaluationRepository.config;
+
+    final presentCount =
+        attendance.where((a) => a.status == AttendanceStatus.present).length;
+    final pendingFeeBalance =
+        fees.fold<double>(0, (sum, f) => sum + f.balance);
+
     final completedCount = evaluations
         .where((e) => e.status == EvaluationStatus.completed)
         .length;
@@ -44,24 +58,21 @@ class DashboardScreen extends StatelessWidget {
         .length;
     final draftCount =
         evaluations.where((e) => e.status == EvaluationStatus.draft).length;
-    final releasedEvaluations =
-        evaluations.where((e) => e.isReleased).toList()
-          ..sort((a, b) => b.createdAt.compareTo(a.createdAt));
-    final resultsCount = controller.resultRepository.listVisibleTo(user).length;
-    final feesCount = controller.feeRepository.listVisibleTo(user).length;
-    final announcementsCount = controller.announcementRepository
-        .listVisibleTo(user, userClassIds: userClassIds)
-        .length;
-    final config = controller.evaluationRepository.config;
+
+    final releasedEvaluations = evaluations
+        .where((e) => e.isReleased)
+        .toList()
+      ..sort((a, b) => b.createdAt.compareTo(a.createdAt));
 
     return ListView(
-      padding: const EdgeInsets.all(16),
+      padding: const EdgeInsets.all(AppSpacing.lg),
       children: [
         const BackendStatusBanner(compact: true),
-        const SizedBox(height: 16),
+        const SizedBox(height: AppSpacing.md),
+        // Institutional Identity Header
         Card(
           child: Padding(
-            padding: const EdgeInsets.all(18),
+            padding: const EdgeInsets.all(AppSpacing.lg),
             child: Row(
               children: [
                 CircleAvatar(
@@ -69,11 +80,16 @@ class DashboardScreen extends StatelessWidget {
                   backgroundColor:
                       theme.colorScheme.primary.withValues(alpha: 0.12),
                   child: Icon(
-                    Icons.person_rounded,
+                    switch (user.role) {
+                      UserRole.adminHod => Icons.admin_panel_settings_rounded,
+                      UserRole.teacherFaculty => Icons.co_present_rounded,
+                      UserRole.student => Icons.school_rounded,
+                      UserRole.parent => Icons.family_restroom_rounded,
+                    },
                     color: theme.colorScheme.primary,
                   ),
                 ),
-                const SizedBox(width: 14),
+                const SizedBox(width: AppSpacing.md),
                 Expanded(
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
@@ -98,12 +114,17 @@ class DashboardScreen extends StatelessWidget {
             ),
           ),
         ),
-        const SizedBox(height: 20),
-        const SectionHeader(
-          title: 'Workspace Overview',
-          subtitle: 'Live counts scoped by your active role permissions',
+        const SizedBox(height: AppSpacing.xl),
+        SectionHeader(
+          title: switch (user.role) {
+            UserRole.adminHod => 'Institutional Overview',
+            UserRole.teacherFaculty => 'Assigned Academic Scope',
+            UserRole.student => 'My Academic Overview',
+            UserRole.parent => 'Linked Student Overview',
+          },
+          subtitle: 'Live metrics scoped by your authorized role',
         ),
-        const SizedBox(height: 12),
+        const SizedBox(height: AppSpacing.md),
         LayoutBuilder(
           builder: (context, constraints) {
             final columns = constraints.maxWidth >= 700 ? 4 : 2;
@@ -111,49 +132,59 @@ class DashboardScreen extends StatelessWidget {
               if (user.isAdmin || user.isTeacher)
                 MetricCard(
                   label: 'Authorized Students',
-                  value: '$studentsCount',
+                  value: '${students.length}',
                   icon: Icons.groups_rounded,
-                  subtitle: user.isAdmin ? 'Institution-wide' : 'Assigned only',
+                  subtitle: user.isAdmin
+                      ? '$activeClasses active classes'
+                      : '${user.authorizedClassIds.length} assigned classes',
                   onTap: () => onNavigateToModule('students'),
                 ),
               MetricCard(
                 label: 'Attendance Records',
-                value: '$attendanceCount',
+                value: '${attendance.length}',
                 icon: Icons.fact_check_rounded,
                 accentColor: AppColors.secondary,
+                subtitle: attendance.isEmpty
+                    ? 'No entries yet'
+                    : '$presentCount present',
                 onTap: () => onNavigateToModule('attendance'),
               ),
               MetricCard(
                 label: 'Homework Items',
-                value: '$homeworkCount',
+                value: '${homework.length}',
                 icon: Icons.assignment_rounded,
                 accentColor: AppColors.info,
                 onTap: () => onNavigateToModule('homework'),
               ),
               MetricCard(
                 label: 'Evaluations',
-                value: '$evaluationsCount',
+                value: '${evaluations.length}',
                 icon: Icons.emoji_emotions_rounded,
                 accentColor: AppColors.achievement,
-                onTap: () => onNavigateToModule('evaluations'),
+                onTap: () => onNavigateToModule(
+                  user.isStudent || user.isParent ? 'history' : 'evaluations',
+                ),
               ),
               MetricCard(
                 label: 'Academic Results',
-                value: '$resultsCount',
+                value: '${results.length}',
                 icon: Icons.grading_rounded,
                 onTap: () => onNavigateToModule('results'),
               ),
               if (!user.isTeacher)
                 MetricCard(
                   label: 'Fee Records',
-                  value: '$feesCount',
+                  value: '${fees.length}',
                   icon: Icons.account_balance_wallet_rounded,
                   accentColor: AppColors.success,
+                  subtitle: fees.isEmpty
+                      ? 'No records'
+                      : 'Balance: ${pendingFeeBalance.toStringAsFixed(0)}',
                   onTap: () => onNavigateToModule('fees'),
                 ),
               MetricCard(
                 label: 'Announcements',
-                value: '$announcementsCount',
+                value: '${announcements.length}',
                 icon: Icons.campaign_rounded,
                 accentColor: AppColors.incomplete,
                 onTap: () => onNavigateToModule('announcements'),
@@ -164,69 +195,84 @@ class DashboardScreen extends StatelessWidget {
               crossAxisCount: columns,
               crossAxisSpacing: 12,
               mainAxisSpacing: 12,
-              childAspectRatio: columns == 4 ? 1.3 : 1.12,
+              childAspectRatio: columns == 4 ? 1.3 : 1.08,
               shrinkWrap: true,
               physics: const NeverScrollableScrollPhysics(),
               children: metrics,
             );
           },
         ),
-        const SizedBox(height: 20),
-        SectionHeader(
-          title: 'Classification Policy Status',
-          subtitle: 'Bronze / Silver / Gold rules require explicit approval',
-          trailing: PolicyStatusBadge(
-            isApproved: config.isReadyForClassification,
-          ),
-        ),
-        const SizedBox(height: 10),
-        Card(
-          child: Padding(
-            padding: const EdgeInsets.all(16),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  config.isReadyForClassification
-                      ? 'Approved institutional thresholds are active.'
-                      : 'Institutional thresholds are not yet configured or approved.',
-                  style: theme.textTheme.bodyMedium?.copyWith(
-                    fontWeight: FontWeight.w600,
-                  ),
-                ),
-                const SizedBox(height: 6),
-                Text(
-                  'Policy safeguard: Incomplete evaluations are always marked '
-                  '"Incomplete" and never automatically receive Bronze.',
-                  style: theme.textTheme.bodySmall?.copyWith(
-                    color: theme.colorScheme.onSurfaceVariant,
-                  ),
-                ),
-                const SizedBox(height: 12),
-                Wrap(
-                  spacing: 8,
-                  runSpacing: 8,
-                  children: const [
-                    TierBadge(tier: PerformanceTier.incomplete),
-                    TierBadge(tier: PerformanceTier.unconfigured),
-                    TierBadge(tier: PerformanceTier.bronze),
-                    TierBadge(tier: PerformanceTier.silver),
-                    TierBadge(tier: PerformanceTier.gold),
-                  ],
-                ),
-              ],
+        const SizedBox(height: AppSpacing.xl),
+        if (user.isAdmin || user.isTeacher) ...[
+          SectionHeader(
+            title: 'Evaluation Completion Summary',
+            subtitle: user.isAdmin
+                ? 'Authorized institution-wide status'
+                : 'Assigned class evaluation status',
+            trailing: TextButton(
+              onPressed: () => onNavigateToModule('evaluations'),
+              child: const Text('Manage'),
             ),
           ),
-        ),
-        const SizedBox(height: 20),
-        if (user.role == UserRole.student || user.role == UserRole.parent) ...[
+          const SizedBox(height: AppSpacing.sm),
+          Card(
+            child: Padding(
+              padding: const EdgeInsets.all(AppSpacing.lg),
+              child: Row(
+                mainAxisAlignment: MainAxisAlignment.spaceAround,
+                children: [
+                  _SummaryStat('Completed', completedCount, AppColors.success),
+                  _SummaryStat(
+                    'Incomplete',
+                    incompleteCount,
+                    AppColors.incomplete,
+                  ),
+                  _SummaryStat('Drafts', draftCount, AppColors.warning),
+                ],
+              ),
+            ),
+          ),
+          const SizedBox(height: AppSpacing.xl),
+          SectionHeader(
+            title: 'Classification Policy Status',
+            subtitle: 'Bronze / Silver / Gold rules require explicit approval',
+            trailing: PolicyStatusBadge(
+              isApproved: config.isReadyForClassification,
+            ),
+          ),
+          const SizedBox(height: AppSpacing.sm),
+          Card(
+            child: Padding(
+              padding: const EdgeInsets.all(AppSpacing.lg),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    config.isReadyForClassification
+                        ? 'Approved policy v${config.policyVersion} is active.'
+                        : 'Thresholds are unconfigured until approved by Principal / HOD.',
+                    style: theme.textTheme.bodyMedium?.copyWith(
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                  const SizedBox(height: 4),
+                  Text(
+                    'Incomplete evaluations are always labeled "Incomplete" and never automatically receive Bronze.',
+                    style: theme.textTheme.bodySmall?.copyWith(
+                      color: theme.colorScheme.onSurfaceVariant,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ] else ...[
           if (releasedEvaluations.isEmpty)
             const EmptyStateCard(
               icon: Icons.timeline_rounded,
-              title: 'No Performance History Yet',
+              title: 'No Released Evaluations Yet',
               message:
-                  'Once faculty evaluations are released for your authorized '
-                  'profile, they will appear in the timeline.',
+                  'Released faculty evaluations and emoji feedback will appear here once published.',
             )
           else ...[
             SectionHeader(
@@ -267,40 +313,31 @@ class DashboardScreen extends StatelessWidget {
               ),
             ),
           ],
-        ] else ...[
+        ],
+        if (announcements.isNotEmpty) ...[
+          const SizedBox(height: AppSpacing.xl),
           SectionHeader(
-            title: 'Evaluation Completion Summary',
-            subtitle: user.isAdmin
-                ? 'Authorized campus-wide evaluation status'
-                : 'Assigned students evaluation status',
+            title: 'Latest Announcement',
             trailing: TextButton(
-              onPressed: () => onNavigateToModule('evaluations'),
-              child: const Text('Open'),
+              onPressed: () => onNavigateToModule('announcements'),
+              child: const Text('View All'),
             ),
           ),
           const SizedBox(height: AppSpacing.sm),
           Card(
-            child: Padding(
-              padding: const EdgeInsets.all(AppSpacing.lg),
-              child: Row(
-                mainAxisAlignment: MainAxisAlignment.spaceAround,
-                children: [
-                  _SummaryStat(
-                    label: 'Completed',
-                    value: '$completedCount',
-                    color: AppColors.success,
-                  ),
-                  _SummaryStat(
-                    label: 'Incomplete',
-                    value: '$incompleteCount',
-                    color: AppColors.incomplete,
-                  ),
-                  _SummaryStat(
-                    label: 'Drafts',
-                    value: '$draftCount',
-                    color: AppColors.warning,
-                  ),
-                ],
+            child: ListTile(
+              leading: const Icon(
+                Icons.campaign_rounded,
+                color: AppColors.primary,
+              ),
+              title: Text(
+                announcements.first.title,
+                style: const TextStyle(fontWeight: FontWeight.w600),
+              ),
+              subtitle: Text(
+                announcements.first.body,
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
               ),
             ),
           ),
@@ -311,14 +348,10 @@ class DashboardScreen extends StatelessWidget {
 }
 
 class _SummaryStat extends StatelessWidget {
-  const _SummaryStat({
-    required this.label,
-    required this.value,
-    required this.color,
-  });
+  const _SummaryStat(this.label, this.value, this.color);
 
   final String label;
-  final String value;
+  final int value;
   final Color color;
 
   @override
@@ -326,7 +359,7 @@ class _SummaryStat extends StatelessWidget {
     return Column(
       children: [
         Text(
-          value,
+          '$value',
           style: Theme.of(context).textTheme.headlineSmall?.copyWith(
                 fontWeight: FontWeight.w700,
                 color: color,

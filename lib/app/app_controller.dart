@@ -94,7 +94,8 @@ class AppController extends ChangeNotifier {
     _pendingWrites.add(future);
   }
 
-  /// Flushes queued non-demo local changes to Cloud Firestore when connected.
+  /// Runs a full bidirectional sync (upload pending + pull authorized cloud
+  /// records into SQLite + re-hydrate active UI repositories).
   Future<({int uploaded, int failed, int skippedConflicts})> syncNow() async {
     await flushWrites();
     final engine = syncEngine;
@@ -102,19 +103,62 @@ class AppController extends ChangeNotifier {
     if (engine == null || user == null) {
       return (uploaded: 0, failed: 0, skippedConflicts: 0);
     }
-    final result = await engine.flushQueue(user: user);
+    final result = await engine.synchronize(user);
+    await hydrateFromStore();
     notifyListeners();
-    return result;
+    return (
+      uploaded: result.uploaded,
+      failed: result.failed,
+      skippedConflicts: result.appliedCloudConflicts,
+    );
   }
 
-  /// Accepts an authenticated Firebase user returned by [FirebaseAuthRepository].
-  Future<void> setAuthenticatedUser(AppUser user) async {
-    if (authRepository is FirebaseAuthRepository) {
-      // Already authenticated via FirebaseAuthRepository.
+  /// Restores an existing Firebase Auth session once at startup.
+  ///
+  /// If the authenticated UID has no provisioned `users/{uid}` document, signs
+  /// out safely and records an explicit provisioning error without bypassing auth.
+  Future<String?> restoreFirebaseSession() async {
+    final repo = authRepository;
+    if (repo is! FirebaseAuthRepository) return null;
+    try {
+      final firebaseUser = await repo.authStateChanges.first.timeout(
+        const Duration(seconds: 5),
+      );
+      if (firebaseUser == null) return null;
+      final profile = await repo.loadUserProfile(firebaseUser.uid);
+      if (profile == null) {
+        await repo.signOut();
+        return 'Account profile is not provisioned yet. Contact Principal/HOD.';
+      }
+      if (syncEngine != null) {
+        try {
+          await syncEngine!.pullAuthorizedRecords(profile);
+          await hydrateFromStore();
+        } catch (_) {
+          // Stay usable offline with local SQLite records.
+        }
+      }
       notifyListeners();
-      return;
+      return null;
+    } catch (_) {
+      return null;
     }
-    await authRepository.signInLocalSession(user);
+  }
+
+  /// Accepts an authenticated Firebase user returned by [FirebaseAuthRepository],
+  /// then pulls authorized cloud records into SQLite.
+  Future<void> setAuthenticatedUser(AppUser user) async {
+    if (authRepository is! FirebaseAuthRepository) {
+      await authRepository.signInLocalSession(user);
+    }
+    if (syncEngine != null) {
+      try {
+        await syncEngine!.pullAuthorizedRecords(user);
+        await hydrateFromStore();
+      } catch (_) {
+        // Offline-safe: continue with hydrated SQLite records.
+      }
+    }
     notifyListeners();
   }
 
@@ -505,9 +549,10 @@ class AppController extends ChangeNotifier {
   }) {
     final actor = currentUser;
     if (actor == null) throw const AccessDeniedException('Not authenticated.');
+    final withClass = submission.copyWith(classId: classId);
     homeworkRepository.submitWork(
       actor,
-      submission,
+      withClass,
       classId: classId,
       userClassIds: classIdsForCurrentUser(),
     );
@@ -516,11 +561,12 @@ class AppController extends ChangeNotifier {
         .where((s) => s.studentId == submission.studentId)
         .toList();
     if (saved.isNotEmpty) {
-      _enqueueWrite((s) => s.upsertSubmission(saved.first));
+      final stamped = saved.first.copyWith(classId: classId);
+      _enqueueWrite((s) => s.upsertSubmission(stamped));
       _enqueueSync(
         FirestoreCollections.submissions,
-        saved.first.id,
-        FirestoreMappers.submissionToMap(saved.first),
+        stamped.id,
+        FirestoreMappers.submissionToMap(stamped),
       );
     }
     notifyListeners();
