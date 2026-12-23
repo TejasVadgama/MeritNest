@@ -23,6 +23,7 @@ abstract interface class StudentRepository {
 abstract interface class AttendanceRepository {
   List<AttendanceRecord> listVisibleTo(AppUser user);
   void record(AppUser actor, AttendanceRecord entry);
+  void update(AppUser actor, AttendanceRecord entry);
 }
 
 abstract interface class HomeworkRepository {
@@ -31,17 +32,32 @@ abstract interface class HomeworkRepository {
     Set<String> userClassIds = const {},
   });
   void addItem(AppUser actor, HomeworkItem item);
+  void updateItem(AppUser actor, HomeworkItem item);
   List<HomeworkSubmission> listSubmissionsFor(AppUser user, String homeworkId);
+  void submitWork(
+    AppUser actor,
+    HomeworkSubmission submission, {
+    required String classId,
+    Set<String> userClassIds = const {},
+  });
+  void reviewSubmission(
+    AppUser actor, {
+    required String submissionId,
+    required String classId,
+    required String feedback,
+  });
 }
 
 abstract interface class FeeRepository {
   List<FeeRecord> listVisibleTo(AppUser user);
   void add(AppUser actor, FeeRecord record);
+  void update(AppUser actor, FeeRecord record);
 }
 
 abstract interface class ResultRepository {
   List<AcademicResult> listVisibleTo(AppUser user);
   void add(AppUser actor, AcademicResult result);
+  void update(AppUser actor, AcademicResult result);
 }
 
 abstract interface class EvaluationRepository {
@@ -50,6 +66,7 @@ abstract interface class EvaluationRepository {
   void updateConfig(AppUser actor, ClassificationConfig nextConfig);
   List<FacultyEvaluation> listVisibleTo(AppUser user);
   void add(AppUser actor, FacultyEvaluation evaluation);
+  void update(AppUser actor, FacultyEvaluation evaluation);
 }
 
 abstract interface class AnnouncementRepository {
@@ -58,4 +75,6 @@ abstract interface class AnnouncementRepository {
     Set<String> userClassIds = const {},
   });
   void publish(AppUser actor, Announcement announcement);
+  void update(AppUser actor, Announcement announcement);
+  void archive(AppUser actor, String announcementId);
 }

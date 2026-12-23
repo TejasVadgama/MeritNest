@@ -1,4 +1,4 @@
-package com.example.meritnest
+package com.meritnest.app
 
 import io.flutter.embedding.android.FlutterActivity
 

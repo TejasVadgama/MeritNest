@@ -2,7 +2,9 @@ import 'package:flutter/material.dart';
 
 import '../../app/app_scope.dart';
 import '../../core/theme/app_colors.dart';
+import '../../core/theme/app_spacing.dart';
 import '../../core/widgets/backend_status_banner.dart';
+import '../../core/widgets/emoji_feedback.dart';
 import '../../core/widgets/empty_state_card.dart';
 import '../../core/widgets/metric_card.dart';
 import '../../core/widgets/section_header.dart';
@@ -32,8 +34,19 @@ class DashboardScreen extends StatelessWidget {
     final homeworkCount = controller.homeworkRepository
         .listItemsVisibleTo(user, userClassIds: userClassIds)
         .length;
-    final evaluationsCount =
-        controller.evaluationRepository.listVisibleTo(user).length;
+    final evaluations = controller.evaluationRepository.listVisibleTo(user);
+    final evaluationsCount = evaluations.length;
+    final completedCount = evaluations
+        .where((e) => e.status == EvaluationStatus.completed)
+        .length;
+    final incompleteCount = evaluations
+        .where((e) => e.status == EvaluationStatus.incomplete)
+        .length;
+    final draftCount =
+        evaluations.where((e) => e.status == EvaluationStatus.draft).length;
+    final releasedEvaluations =
+        evaluations.where((e) => e.isReleased).toList()
+          ..sort((a, b) => b.createdAt.compareTo(a.createdAt));
     final resultsCount = controller.resultRepository.listVisibleTo(user).length;
     final feesCount = controller.feeRepository.listVisibleTo(user).length;
     final announcementsCount = controller.announcementRepository
@@ -206,25 +219,126 @@ class DashboardScreen extends StatelessWidget {
           ),
         ),
         const SizedBox(height: 20),
-        if (user.role == UserRole.student || user.role == UserRole.parent)
-          const EmptyStateCard(
-            icon: Icons.timeline_rounded,
-            title: 'No Performance History Yet',
-            message:
-                'Once faculty evaluations and academic results are recorded for '
-                'your authorized profile, they will appear in the timeline.',
-          )
-        else
-          EmptyStateCard(
-            icon: Icons.rocket_launch_rounded,
-            title: 'Ready for Stage 2 Data Entry',
-            message:
-                'Your architecture, RBAC policy engine, and classification '
-                'safeguards are active. Connect Firebase later without changing '
-                'any feature UI code.',
-            actionLabel: 'Review Settings',
-            onAction: () => onNavigateToModule('settings'),
+        if (user.role == UserRole.student || user.role == UserRole.parent) ...[
+          if (releasedEvaluations.isEmpty)
+            const EmptyStateCard(
+              icon: Icons.timeline_rounded,
+              title: 'No Performance History Yet',
+              message:
+                  'Once faculty evaluations are released for your authorized '
+                  'profile, they will appear in the timeline.',
+            )
+          else ...[
+            SectionHeader(
+              title: 'Latest Released Evaluation',
+              subtitle: releasedEvaluations.first.term,
+              trailing: TextButton(
+                onPressed: () => onNavigateToModule('history'),
+                child: const Text('View History'),
+              ),
+            ),
+            const SizedBox(height: AppSpacing.sm),
+            Card(
+              child: Padding(
+                padding: const EdgeInsets.all(AppSpacing.lg),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Wrap(
+                      spacing: AppSpacing.sm,
+                      runSpacing: AppSpacing.sm,
+                      children: [
+                        if (releasedEvaluations.first.recordedTier != null)
+                          TierBadge(
+                            tier: releasedEvaluations.first.recordedTier!,
+                          ),
+                        if (releasedEvaluations.first.emojiFeedback != null)
+                          EmojiFeedbackBadge(
+                            rating: releasedEvaluations.first.emojiFeedback!,
+                          ),
+                      ],
+                    ),
+                    if (releasedEvaluations.first.comments.isNotEmpty) ...[
+                      const SizedBox(height: AppSpacing.sm),
+                      Text(releasedEvaluations.first.comments),
+                    ],
+                  ],
+                ),
+              ),
+            ),
+          ],
+        ] else ...[
+          SectionHeader(
+            title: 'Evaluation Completion Summary',
+            subtitle: user.isAdmin
+                ? 'Authorized campus-wide evaluation status'
+                : 'Assigned students evaluation status',
+            trailing: TextButton(
+              onPressed: () => onNavigateToModule('evaluations'),
+              child: const Text('Open'),
+            ),
           ),
+          const SizedBox(height: AppSpacing.sm),
+          Card(
+            child: Padding(
+              padding: const EdgeInsets.all(AppSpacing.lg),
+              child: Row(
+                mainAxisAlignment: MainAxisAlignment.spaceAround,
+                children: [
+                  _SummaryStat(
+                    label: 'Completed',
+                    value: '$completedCount',
+                    color: AppColors.success,
+                  ),
+                  _SummaryStat(
+                    label: 'Incomplete',
+                    value: '$incompleteCount',
+                    color: AppColors.incomplete,
+                  ),
+                  _SummaryStat(
+                    label: 'Drafts',
+                    value: '$draftCount',
+                    color: AppColors.warning,
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ],
+      ],
+    );
+  }
+}
+
+class _SummaryStat extends StatelessWidget {
+  const _SummaryStat({
+    required this.label,
+    required this.value,
+    required this.color,
+  });
+
+  final String label;
+  final String value;
+  final Color color;
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      children: [
+        Text(
+          value,
+          style: Theme.of(context).textTheme.headlineSmall?.copyWith(
+                fontWeight: FontWeight.w700,
+                color: color,
+              ),
+        ),
+        const SizedBox(height: 2),
+        Text(
+          label,
+          style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                color: Theme.of(context).colorScheme.onSurfaceVariant,
+              ),
+        ),
       ],
     );
   }

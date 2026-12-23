@@ -1,0 +1,237 @@
+rules_version = '2';
+
+// MeritNest — Production Cloud Firestore Security Rules
+// Mirrors lib/core/security/access_policy.dart server-side.
+// Deploy via: firebase deploy --only firestore:rules
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ---------- Helper Functions ----------
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function userDoc() {
+      return get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
+    }
+
+    function hasRole(role) {
+      return isSignedIn() && userDoc().role == role;
+    }
+
+    function isAdmin() {
+      return hasRole('adminHod');
+    }
+
+    function isTeacher() {
+      return hasRole('teacherFaculty');
+    }
+
+    function isStudent() {
+      return hasRole('student');
+    }
+
+    function isParent() {
+      return hasRole('parent');
+    }
+
+    function teacherOwnsClass(classId) {
+      return isTeacher() && classId in userDoc().authorizedClassIds;
+    }
+
+    function teacherOwnsStudent(studentId, classId) {
+      return isTeacher() &&
+        (classId in userDoc().authorizedClassIds ||
+         studentId in userDoc().authorizedStudentIds);
+    }
+
+    function isOwnStudent(studentId) {
+      return isStudent() && userDoc().selfStudentId == studentId;
+    }
+
+    function isLinkedParent(studentId) {
+      return isParent() && studentId in userDoc().linkedStudentIds;
+    }
+
+    function canReadStudentRecord(studentId, classId) {
+      return isAdmin()
+        || teacherOwnsStudent(studentId, classId)
+        || isOwnStudent(studentId)
+        || isLinkedParent(studentId);
+    }
+
+    // ---------- Users Collection ----------
+    // SECURITY: Users can NEVER elevate their own role or authorization scopes.
+    match /users/{userId} {
+      allow read: if isAdmin() || (isSignedIn() && request.auth.uid == userId);
+
+      // Public self-registration is strictly restricted to least-privilege 'student'.
+      allow create: if isAdmin() || (
+        isSignedIn()
+        && request.auth.uid == userId
+        && request.resource.data.role == 'student'
+        && request.resource.data.authorizedClassIds.size() == 0
+        && request.resource.data.authorizedStudentIds.size() == 0
+        && request.resource.data.linkedStudentIds.size() == 0
+      );
+
+      // Non-admins may only update displayName; role and scopes are immutable.
+      allow update: if isAdmin() || (
+        isSignedIn()
+        && request.auth.uid == userId
+        && request.resource.data.role == resource.data.role
+        && request.resource.data.authorizedClassIds == resource.data.authorizedClassIds
+        && request.resource.data.authorizedStudentIds == resource.data.authorizedStudentIds
+        && request.resource.data.linkedStudentIds == resource.data.linkedStudentIds
+        && request.resource.data.selfStudentId == resource.data.selfStudentId
+      );
+
+      allow delete: if isAdmin();
+    }
+
+    // ---------- Students ----------
+    match /students/{studentId} {
+      allow read: if canReadStudentRecord(studentId, resource.data.classId);
+      allow create, update: if isAdmin();
+      // Preserve academic audit trail — disallow permanent client deletes.
+      allow delete: if false;
+    }
+
+    // ---------- Attendance ----------
+    match /attendance/{recordId} {
+      allow read: if canReadStudentRecord(
+        resource.data.studentId,
+        resource.data.classId
+      );
+      allow create: if isAdmin()
+        || teacherOwnsStudent(
+          request.resource.data.studentId,
+          request.resource.data.classId
+        );
+      allow update: if isAdmin()
+        || teacherOwnsStudent(resource.data.studentId, resource.data.classId);
+      allow delete: if isAdmin();
+    }
+
+    // ---------- Homework ----------
+    match /homework/{homeworkId} {
+      allow read: if isAdmin()
+        || teacherOwnsClass(resource.data.classId)
+        || (
+          resource.data.isPublished == true
+          && (isStudent() || isParent())
+        );
+      allow create: if isAdmin()
+        || teacherOwnsClass(request.resource.data.classId);
+      allow update: if isAdmin()
+        || teacherOwnsClass(resource.data.classId);
+      allow delete: if isAdmin();
+    }
+
+    // ---------- Homework Submissions ----------
+    match /homework_submissions/{submissionId} {
+      allow read: if isAdmin()
+        || isTeacher()
+        || isOwnStudent(resource.data.studentId)
+        || isLinkedParent(resource.data.studentId);
+      allow create, update: if isOwnStudent(request.resource.data.studentId)
+        || isAdmin()
+        || isTeacher();
+      allow delete: if isAdmin();
+    }
+
+    // ---------- Academic Results ----------
+    match /results/{resultId} {
+      allow read: if canReadStudentRecord(
+        resource.data.studentId,
+        resource.data.classId
+      );
+      allow create: if isAdmin()
+        || (
+          teacherOwnsClass(request.resource.data.classId)
+          && request.resource.data.maxMarks > 0
+          && request.resource.data.marksObtained >= 0
+          && request.resource.data.marksObtained <= request.resource.data.maxMarks
+        );
+      allow update: if isAdmin()
+        || (
+          teacherOwnsClass(resource.data.classId)
+          && request.resource.data.maxMarks > 0
+          && request.resource.data.marksObtained >= 0
+          && request.resource.data.marksObtained <= request.resource.data.maxMarks
+        );
+      allow delete: if isAdmin();
+    }
+
+    // ---------- Fees ----------
+    // SECURITY: Teachers have NO access to fee records.
+    match /fees/{feeId} {
+      allow read: if isAdmin()
+        || isOwnStudent(resource.data.studentId)
+        || isLinkedParent(resource.data.studentId);
+      allow create, update: if isAdmin()
+        && request.resource.data.amountDue >= 0
+        && request.resource.data.amountPaid >= 0
+        && request.resource.data.amountPaid <= request.resource.data.amountDue;
+      allow delete: if isAdmin();
+    }
+
+    // ---------- Faculty Evaluations ----------
+    // SECURITY: Draft evaluations are NEVER visible to students or parents.
+    match /evaluations/{evalId} {
+      allow read: if isAdmin()
+        || teacherOwnsStudent(resource.data.studentId, resource.data.classId)
+        || (
+          resource.data.status != 'draft'
+          && isOwnStudent(resource.data.studentId)
+        )
+        || (
+          resource.data.status != 'draft'
+          && resource.data.visibleToParent == true
+          && isLinkedParent(resource.data.studentId)
+        );
+      allow create: if isAdmin()
+        || teacherOwnsStudent(
+          request.resource.data.studentId,
+          request.resource.data.classId
+        );
+      allow update: if isAdmin()
+        || teacherOwnsStudent(resource.data.studentId, resource.data.classId);
+      allow delete: if isAdmin();
+    }
+
+    // ---------- Classification Policy & Version History ----------
+    match /classification_policy/{docId} {
+      allow read: if isSignedIn();
+      allow write: if isAdmin();
+    }
+
+    match /classification_policy_history/{versionId} {
+      allow read: if isAdmin() || isTeacher();
+      allow create: if isAdmin();
+      // Preserve immutable policy version history.
+      allow update, delete: if false;
+    }
+
+    // ---------- Announcements ----------
+    // SECURITY: Draft and archived announcements are hidden from non-admins.
+    match /announcements/{announcementId} {
+      allow read: if isAdmin()
+        || (
+          isSignedIn()
+          && resource.data.isPublished == true
+          && resource.data.isArchived == false
+          && (
+            resource.data.targetRoles.size() == 0
+            || userDoc().role in resource.data.targetRoles
+          )
+        );
+      allow create, update, delete: if isAdmin();
+    }
+
+    // Default deny everything else.
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

@@ -1,9 +1,11 @@
+import '../../domain/enums/evaluation_enums.dart';
 import '../../domain/enums/record_enums.dart';
 import '../../domain/enums/user_role.dart';
 import '../../domain/models/academic_result.dart';
 import '../../domain/models/announcement.dart';
 import '../../domain/models/app_user.dart';
 import '../../domain/models/attendance_record.dart';
+import '../../domain/models/faculty_evaluation.dart';
 import '../../domain/models/fee_record.dart';
 import '../../domain/models/homework_item.dart';
 import '../../domain/models/student_profile.dart';
@@ -123,7 +125,8 @@ abstract final class LocalDemoData {
       date: DateTime(2026, 12, 22),
       status: AttendanceStatus.present,
       markedByUserId: demoTeacher.id,
-      subject: 'CPMAD (DEMO)',
+      subject: 'CPMAD',
+      isDemoData: true,
     ),
     AttendanceRecord(
       id: 'ATT-DEMO-02',
@@ -132,7 +135,8 @@ abstract final class LocalDemoData {
       date: DateTime(2026, 12, 22),
       status: AttendanceStatus.present,
       markedByUserId: demoTeacher.id,
-      subject: 'CPMAD (DEMO)',
+      subject: 'CPMAD',
+      isDemoData: true,
     ),
     AttendanceRecord(
       id: 'ATT-DEMO-03',
@@ -141,7 +145,8 @@ abstract final class LocalDemoData {
       date: DateTime(2026, 12, 22),
       status: AttendanceStatus.late,
       markedByUserId: demoAdmin.id,
-      subject: 'Data Structures (DEMO)',
+      subject: 'Data Structures',
+      isDemoData: true,
     ),
   ];
 
@@ -149,22 +154,30 @@ abstract final class LocalDemoData {
     HomeworkItem(
       id: 'HW-DEMO-01',
       classId: 'cls-10a',
-      subject: 'CPMAD (DEMO)',
+      subject: 'CPMAD',
       title: '[DEMO] Widget Architecture Sheet',
       description: 'Synthetic demo assignment scoped to Class 10-A.',
+      instructions:
+          'Summarize StatelessWidget vs StatefulWidget lifecycle with one concise example.',
       dueDate: DateTime(2026, 12, 28),
       assignedByUserId: demoTeacher.id,
       createdAt: DateTime(2026, 12, 20),
+      isPublished: true,
+      isDemoData: true,
     ),
     HomeworkItem(
       id: 'HW-DEMO-02',
       classId: 'cls-10b',
-      subject: 'Algorithms (DEMO)',
+      subject: 'Algorithms',
       title: '[DEMO] Recursion Practice Set',
       description: 'Synthetic demo assignment scoped to Class 10-B.',
+      instructions:
+          'Write base cases and recurrence steps for factorial and binary search.',
       dueDate: DateTime(2026, 12, 29),
       assignedByUserId: demoAdmin.id,
       createdAt: DateTime(2026, 12, 21),
+      isPublished: true,
+      isDemoData: true,
     ),
   ];
 
@@ -252,6 +265,61 @@ abstract final class LocalDemoData {
       authorUserId: demoAdmin.id,
       createdAt: DateTime(2026, 12, 22),
       targetClassIds: const {'cls-10b'},
+      isDemoData: true,
+    ),
+    Announcement(
+      id: 'ANN-DEMO-04',
+      title: '[DEMO] Unpublished Draft Notice',
+      body: 'Admin-only draft announcement hidden from non-admin users.',
+      authorUserId: demoAdmin.id,
+      createdAt: DateTime(2026, 12, 23),
+      isPublished: false,
+      isDemoData: true,
+    ),
+  ];
+
+  static final List<FacultyEvaluation> demoEvaluations = [
+    FacultyEvaluation(
+      id: 'EVAL-DEMO-01',
+      studentId: 'STU-DEMO-001',
+      classId: 'cls-10a',
+      evaluatorUserId: demoTeacher.id,
+      term: 'Term 1 (DEMO)',
+      createdAt: DateTime(2026, 12, 18),
+      status: EvaluationStatus.completed,
+      criteriaScores: const {
+        'attendance_demo': 88,
+        'engagement_demo': 84,
+      },
+      criteriaLabels: const {
+        'attendance_demo': 'Attendance & Punctuality',
+        'engagement_demo': 'Class Engagement',
+      },
+      emojiFeedback: EmojiRating.strong,
+      comments:
+          '[DEMO] Consistent participation and timely coursework submission.',
+      visibleToParent: true,
+      appliedPolicyVersion: 1,
+      recordedTier: PerformanceTier.unconfigured,
+      recordedWeightedScore: 86.0,
+      isDemoData: true,
+    ),
+    FacultyEvaluation(
+      id: 'EVAL-DEMO-02',
+      studentId: 'STU-DEMO-001',
+      classId: 'cls-10a',
+      evaluatorUserId: demoTeacher.id,
+      term: 'Mid-Term (DEMO Draft)',
+      createdAt: DateTime(2026, 12, 22),
+      status: EvaluationStatus.draft,
+      criteriaScores: const {'attendance_demo': 90},
+      criteriaLabels: const {'attendance_demo': 'Attendance & Punctuality'},
+      emojiFeedback: EmojiRating.developing,
+      comments: '[DEMO] Draft note — hidden from student and parent accounts.',
+      visibleToParent: false,
+      appliedPolicyVersion: 1,
+      recordedTier: PerformanceTier.incomplete,
+      isDemoData: true,
     ),
   ];
 

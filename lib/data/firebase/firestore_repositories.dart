@@ -1,0 +1,422 @@
+import 'package:cloud_firestore/cloud_firestore.dart';
+
+import '../../core/security/access_policy.dart';
+import '../../domain/models/academic_result.dart';
+import '../../domain/models/announcement.dart';
+import '../../domain/models/app_user.dart';
+import '../../domain/models/attendance_record.dart';
+import '../../domain/models/classification_config.dart';
+import '../../domain/models/faculty_evaluation.dart';
+import '../../domain/models/fee_record.dart';
+import '../../domain/models/homework_item.dart';
+import '../../domain/models/student_profile.dart';
+import '../memory/local_repositories.dart';
+import 'firestore_mappers.dart';
+
+/// Collection names used by MeritNest in Cloud Firestore.
+abstract final class FirestoreCollections {
+  static const users = 'users';
+  static const students = 'students';
+  static const attendance = 'attendance';
+  static const homework = 'homework';
+  static const submissions = 'homework_submissions';
+  static const results = 'results';
+  static const fees = 'fees';
+  static const evaluations = 'evaluations';
+  static const policyCurrent = 'classification_policy';
+  static const policyHistory = 'classification_policy_history';
+  static const announcements = 'announcements';
+}
+
+/// Async Cloud Firestore repositories enforcing [AccessPolicy] client-side
+/// in addition to server-side `firestore.rules`.
+class FirestoreStudentRepository {
+  FirestoreStudentRepository({FirebaseFirestore? firestore})
+      : _db = firestore ?? FirebaseFirestore.instance;
+
+  final FirebaseFirestore _db;
+
+  CollectionReference<Map<String, Object?>> get _col =>
+      _db.collection(FirestoreCollections.students);
+
+  Future<List<StudentProfile>> fetchVisibleTo(
+    AppUser user, {
+    bool includeInactive = true,
+  }) async {
+    final snap = await _col.get();
+    return snap.docs
+        .map((d) => FirestoreMappers.studentFromMap(d.id, d.data()))
+        .where(
+          (s) =>
+              AccessPolicy.canViewStudent(user, s) &&
+              (includeInactive || s.isActive),
+        )
+        .toList();
+  }
+
+  Future<void> add(AppUser actor, StudentProfile student) async {
+    if (!AccessPolicy.canManageStudents(actor)) {
+      throw const AccessDeniedException('Only Admin/HOD can add students.');
+    }
+    if (student.id.trim().isEmpty ||
+        student.fullName.trim().isEmpty ||
+        student.enrollmentNumber.trim().isEmpty ||
+        student.classId.trim().isEmpty) {
+      throw const ValidationException(
+        'Student ID, full name, roll number, and class are required.',
+      );
+    }
+    await _col.doc(student.id).set(FirestoreMappers.studentToMap(student));
+  }
+
+  Future<void> update(AppUser actor, StudentProfile student) async {
+    if (!AccessPolicy.canManageStudents(actor)) {
+      throw const AccessDeniedException('Only Admin/HOD can edit students.');
+    }
+    await _col.doc(student.id).update(FirestoreMappers.studentToMap(student));
+  }
+
+  Future<void> setActiveStatus(
+    AppUser actor,
+    String studentId, {
+    required bool isActive,
+  }) async {
+    if (!AccessPolicy.canManageStudents(actor)) {
+      throw const AccessDeniedException(
+        'Only Admin/HOD can activate or deactivate students.',
+      );
+    }
+    await _col.doc(studentId).update({
+      'isActive': isActive,
+      'updatedAt': DateTime.now().toUtc().toIso8601String(),
+    });
+  }
+}
+
+class FirestoreAttendanceRepository {
+  FirestoreAttendanceRepository({FirebaseFirestore? firestore})
+      : _db = firestore ?? FirebaseFirestore.instance;
+
+  final FirebaseFirestore _db;
+
+  CollectionReference<Map<String, Object?>> get _col =>
+      _db.collection(FirestoreCollections.attendance);
+
+  Future<List<AttendanceRecord>> fetchVisibleTo(AppUser user) async {
+    final snap = await _col.get();
+    return snap.docs
+        .map((d) => FirestoreMappers.attendanceFromMap(d.id, d.data()))
+        .where((r) => AccessPolicy.canViewAttendance(user, r))
+        .toList();
+  }
+
+  Future<void> record(AppUser actor, AttendanceRecord entry) async {
+    if (!AccessPolicy.canMarkAttendance(
+      actor,
+      classId: entry.classId,
+      studentId: entry.studentId,
+    )) {
+      throw const AccessDeniedException(
+        'Not authorized to mark attendance for this student/class.',
+      );
+    }
+    final existing = await _col
+        .where('duplicateKey', isEqualTo: entry.duplicateKey)
+        .limit(1)
+        .get();
+    if (existing.docs.isNotEmpty) {
+      throw ValidationException(
+        'Attendance already exists for ${entry.studentId} on ${entry.dateKey}.',
+      );
+    }
+    await _col.doc(entry.id).set(FirestoreMappers.attendanceToMap(entry));
+  }
+
+  Future<void> update(AppUser actor, AttendanceRecord entry) async {
+    if (!AccessPolicy.canMarkAttendance(
+      actor,
+      classId: entry.classId,
+      studentId: entry.studentId,
+    )) {
+      throw const AccessDeniedException(
+        'Not authorized to edit attendance for this student/class.',
+      );
+    }
+    await _col.doc(entry.id).update(FirestoreMappers.attendanceToMap(entry));
+  }
+}
+
+class FirestoreHomeworkRepository {
+  FirestoreHomeworkRepository({FirebaseFirestore? firestore})
+      : _db = firestore ?? FirebaseFirestore.instance;
+
+  final FirebaseFirestore _db;
+
+  CollectionReference<Map<String, Object?>> get _hwCol =>
+      _db.collection(FirestoreCollections.homework);
+  CollectionReference<Map<String, Object?>> get _subCol =>
+      _db.collection(FirestoreCollections.submissions);
+
+  Future<List<HomeworkItem>> fetchItemsVisibleTo(
+    AppUser user, {
+    Set<String> userClassIds = const {},
+  }) async {
+    final snap = await _hwCol.get();
+    return snap.docs
+        .map((d) => FirestoreMappers.homeworkFromMap(d.id, d.data()))
+        .where(
+          (i) => AccessPolicy.canViewHomework(
+            user,
+            i,
+            userClassIds: userClassIds,
+          ),
+        )
+        .toList();
+  }
+
+  Future<void> saveItem(AppUser actor, HomeworkItem item) async {
+    if (!AccessPolicy.canManageHomework(actor, classId: item.classId)) {
+      throw const AccessDeniedException(
+        'Not authorized to manage homework for this class.',
+      );
+    }
+    if (item.title.trim().isEmpty ||
+        item.subject.trim().isEmpty ||
+        item.description.trim().isEmpty) {
+      throw const ValidationException(
+        'Homework title, subject, and description are required.',
+      );
+    }
+    await _hwCol.doc(item.id).set(FirestoreMappers.homeworkToMap(item));
+  }
+
+  Future<List<HomeworkSubmission>> fetchSubmissionsFor(
+    AppUser user,
+    String homeworkId,
+  ) async {
+    final snap =
+        await _subCol.where('homeworkId', isEqualTo: homeworkId).get();
+    return snap.docs
+        .map((d) => FirestoreMappers.submissionFromMap(d.id, d.data()))
+        .where(
+          (s) => AccessPolicy.canViewStudentRecord(user, studentId: s.studentId),
+        )
+        .toList();
+  }
+
+  Future<void> submitWork(
+    AppUser actor,
+    HomeworkSubmission submission, {
+    required String classId,
+    Set<String> userClassIds = const {},
+  }) async {
+    if (!AccessPolicy.canSubmitHomework(
+      actor,
+      studentId: submission.studentId,
+      classId: classId,
+      userClassIds: userClassIds,
+    )) {
+      throw const AccessDeniedException(
+        'Only the assigned student may submit this homework.',
+      );
+    }
+    if (submission.submissionText.trim().isEmpty) {
+      throw const ValidationException(
+        'Enter your submission text before submitting.',
+      );
+    }
+    await _subCol
+        .doc(submission.id)
+        .set(FirestoreMappers.submissionToMap(submission));
+  }
+}
+
+class FirestoreResultRepository {
+  FirestoreResultRepository({FirebaseFirestore? firestore})
+      : _db = firestore ?? FirebaseFirestore.instance;
+
+  final FirebaseFirestore _db;
+
+  CollectionReference<Map<String, Object?>> get _col =>
+      _db.collection(FirestoreCollections.results);
+
+  Future<List<AcademicResult>> fetchVisibleTo(AppUser user) async {
+    final snap = await _col.get();
+    return snap.docs
+        .map((d) => FirestoreMappers.resultFromMap(d.id, d.data()))
+        .where((r) => AccessPolicy.canViewResult(user, r))
+        .toList();
+  }
+
+  Future<void> save(AppUser actor, AcademicResult result) async {
+    if (!AccessPolicy.canManageResults(actor, classId: result.classId)) {
+      throw const AccessDeniedException(
+        'Not authorized to manage results for this class.',
+      );
+    }
+    if (result.maxMarks <= 0 ||
+        result.marksObtained < 0 ||
+        result.marksObtained > result.maxMarks) {
+      throw const ValidationException(
+        'Marks obtained must be between 0 and maximum marks.',
+      );
+    }
+    await _col.doc(result.id).set(FirestoreMappers.resultToMap(result));
+  }
+}
+
+class FirestoreFeeRepository {
+  FirestoreFeeRepository({FirebaseFirestore? firestore})
+      : _db = firestore ?? FirebaseFirestore.instance;
+
+  final FirebaseFirestore _db;
+
+  CollectionReference<Map<String, Object?>> get _col =>
+      _db.collection(FirestoreCollections.fees);
+
+  Future<List<FeeRecord>> fetchVisibleTo(AppUser user) async {
+    if (user.isTeacher) return const [];
+    final snap = await _col.get();
+    return snap.docs
+        .map((d) => FirestoreMappers.feeFromMap(d.id, d.data()))
+        .where((r) => AccessPolicy.canViewFeeRecord(user, r))
+        .toList();
+  }
+
+  Future<void> save(AppUser actor, FeeRecord record) async {
+    if (!AccessPolicy.canManageFees(actor)) {
+      throw const AccessDeniedException(
+        'Only Admin/HOD can manage fee records.',
+      );
+    }
+    if (record.amountDue < 0 ||
+        record.amountPaid < 0 ||
+        record.amountPaid > record.amountDue) {
+      throw const ValidationException('Invalid fee amounts.');
+    }
+    await _col.doc(record.id).set(FirestoreMappers.feeToMap(record));
+  }
+}
+
+class FirestoreEvaluationRepository {
+  FirestoreEvaluationRepository({FirebaseFirestore? firestore})
+      : _db = firestore ?? FirebaseFirestore.instance;
+
+  final FirebaseFirestore _db;
+
+  DocumentReference<Map<String, Object?>> get _policyDoc =>
+      _db.collection(FirestoreCollections.policyCurrent).doc('active');
+  CollectionReference<Map<String, Object?>> get _historyCol =>
+      _db.collection(FirestoreCollections.policyHistory);
+  CollectionReference<Map<String, Object?>> get _evalCol =>
+      _db.collection(FirestoreCollections.evaluations);
+
+  Future<ClassificationConfig> fetchConfig() async {
+    final doc = await _policyDoc.get();
+    if (!doc.exists || doc.data() == null) {
+      return const ClassificationConfig();
+    }
+    return FirestoreMappers.classificationConfigFromMap(doc.data()!);
+  }
+
+  Future<List<ClassificationConfig>> fetchPolicyHistory() async {
+    final snap =
+        await _historyCol.orderBy('policyVersion', descending: true).get();
+    return snap.docs
+        .map((d) => FirestoreMappers.classificationConfigFromMap(d.data()))
+        .toList();
+  }
+
+  Future<void> saveConfig(
+    AppUser actor,
+    ClassificationConfig nextConfig,
+  ) async {
+    if (!AccessPolicy.canConfigureClassificationPolicy(actor)) {
+      throw const AccessDeniedException(
+        'Only Admin/HOD can configure classification policy.',
+      );
+    }
+    final errors = nextConfig.validate();
+    if (errors.isNotEmpty) {
+      throw ValidationException(errors.first);
+    }
+    final map = FirestoreMappers.classificationConfigToMap(nextConfig);
+    await _policyDoc.set(map);
+    await _historyCol.doc('v${nextConfig.policyVersion}').set(map);
+  }
+
+  Future<List<FacultyEvaluation>> fetchVisibleTo(AppUser user) async {
+    final snap = await _evalCol.get();
+    return snap.docs
+        .map((d) => FirestoreMappers.evaluationFromMap(d.id, d.data()))
+        .where((e) => AccessPolicy.canViewEvaluation(user, e))
+        .toList();
+  }
+
+  Future<void> save(AppUser actor, FacultyEvaluation evaluation) async {
+    if (!AccessPolicy.canSubmitEvaluation(
+      actor,
+      classId: evaluation.classId,
+      studentId: evaluation.studentId,
+    )) {
+      throw const AccessDeniedException(
+        'Not authorized to submit evaluations for this student.',
+      );
+    }
+    await _evalCol
+        .doc(evaluation.id)
+        .set(FirestoreMappers.evaluationToMap(evaluation));
+  }
+}
+
+class FirestoreAnnouncementRepository {
+  FirestoreAnnouncementRepository({FirebaseFirestore? firestore})
+      : _db = firestore ?? FirebaseFirestore.instance;
+
+  final FirebaseFirestore _db;
+
+  CollectionReference<Map<String, Object?>> get _col =>
+      _db.collection(FirestoreCollections.announcements);
+
+  Future<List<Announcement>> fetchVisibleTo(
+    AppUser user, {
+    Set<String> userClassIds = const {},
+  }) async {
+    final snap = await _col.get();
+    return snap.docs
+        .map((d) => FirestoreMappers.announcementFromMap(d.id, d.data()))
+        .where(
+          (a) => AccessPolicy.canViewAnnouncement(
+            user,
+            a,
+            userClassIds: userClassIds,
+          ),
+        )
+        .toList();
+  }
+
+  Future<void> save(AppUser actor, Announcement announcement) async {
+    if (!AccessPolicy.canManageAnnouncements(actor)) {
+      throw const AccessDeniedException(
+        'Only Admin/HOD can manage announcements.',
+      );
+    }
+    if (announcement.title.trim().isEmpty || announcement.body.trim().isEmpty) {
+      throw const ValidationException(
+        'Announcement title and message are required.',
+      );
+    }
+    await _col
+        .doc(announcement.id)
+        .set(FirestoreMappers.announcementToMap(announcement));
+  }
+
+  Future<void> archive(AppUser actor, String announcementId) async {
+    if (!AccessPolicy.canManageAnnouncements(actor)) {
+      throw const AccessDeniedException(
+        'Only Admin/HOD can archive announcements.',
+      );
+    }
+    await _col.doc(announcementId).update({'isArchived': true});
+  }
+}

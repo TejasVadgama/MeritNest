@@ -1,4 +1,5 @@
 import '../../core/security/access_policy.dart';
+import '../../domain/enums/record_enums.dart';
 import '../../domain/models/academic_result.dart';
 import '../../domain/models/announcement.dart';
 import '../../domain/models/app_user.dart';
@@ -165,6 +166,12 @@ class LocalStudentRepository implements StudentRepository {
   void clearDemoData() {
     _students.removeWhere((s) => s.isDemoData);
   }
+
+  void hydrate(List<StudentProfile> items) {
+    _students
+      ..clear()
+      ..addAll(items);
+  }
 }
 
 class LocalAttendanceRepository implements AttendanceRepository {
@@ -186,7 +193,45 @@ class LocalAttendanceRepository implements AttendanceRepository {
         'Not authorized to mark attendance for this student/class.',
       );
     }
-    _records.add(entry);
+    final duplicate = _records.any((r) => r.duplicateKey == entry.duplicateKey);
+    if (duplicate) {
+      throw ValidationException(
+        'Attendance already recorded for student "${entry.studentId}" on ${entry.dateKey}.',
+      );
+    }
+    _records.insert(0, entry);
+  }
+
+  @override
+  void update(AppUser actor, AttendanceRecord entry) {
+    if (!AccessPolicy.canMarkAttendance(
+      actor,
+      classId: entry.classId,
+      studentId: entry.studentId,
+    )) {
+      throw const AccessDeniedException(
+        'Not authorized to modify attendance for this student/class.',
+      );
+    }
+    final index = _records.indexWhere((r) => r.id == entry.id);
+    if (index == -1) {
+      throw ValidationException('Attendance record "${entry.id}" not found.');
+    }
+    final duplicate = _records.any(
+      (r) => r.id != entry.id && r.duplicateKey == entry.duplicateKey,
+    );
+    if (duplicate) {
+      throw ValidationException(
+        'Another attendance entry already exists for "${entry.studentId}" on ${entry.dateKey}.',
+      );
+    }
+    _records[index] = entry;
+  }
+
+  void hydrate(List<AttendanceRecord> items) {
+    _records
+      ..clear()
+      ..addAll(items);
   }
 }
 
@@ -198,17 +243,16 @@ class LocalHomeworkRepository implements HomeworkRepository {
   List<HomeworkItem> listItemsVisibleTo(
     AppUser user, {
     Set<String> userClassIds = const {},
-  }) {
-    if (user.isAdmin) return List.unmodifiable(_items);
-    if (user.isTeacher) {
-      return List.unmodifiable(
-        _items.where((i) => user.authorizedClassIds.contains(i.classId)),
+  }) =>
+      List.unmodifiable(
+        _items.where(
+          (i) => AccessPolicy.canViewHomework(
+            user,
+            i,
+            userClassIds: userClassIds,
+          ),
+        ),
       );
-    }
-    return List.unmodifiable(
-      _items.where((i) => userClassIds.contains(i.classId)),
-    );
-  }
 
   @override
   void addItem(AppUser actor, HomeworkItem item) {
@@ -217,7 +261,39 @@ class LocalHomeworkRepository implements HomeworkRepository {
         'Not authorized to assign homework for this class.',
       );
     }
-    _items.add(item);
+    if (item.title.trim().isEmpty ||
+        item.subject.trim().isEmpty ||
+        item.description.trim().isEmpty) {
+      throw const ValidationException(
+        'Homework title, subject, and description are required.',
+      );
+    }
+    final duplicate = _items.any((i) => i.id == item.id);
+    if (duplicate) {
+      throw ValidationException('Homework "${item.id}" already exists.');
+    }
+    _items.insert(0, item);
+  }
+
+  @override
+  void updateItem(AppUser actor, HomeworkItem item) {
+    if (!AccessPolicy.canManageHomework(actor, classId: item.classId)) {
+      throw const AccessDeniedException(
+        'Not authorized to edit homework for this class.',
+      );
+    }
+    final index = _items.indexWhere((i) => i.id == item.id);
+    if (index == -1) {
+      throw ValidationException('Homework "${item.id}" not found.');
+    }
+    if (item.title.trim().isEmpty ||
+        item.subject.trim().isEmpty ||
+        item.description.trim().isEmpty) {
+      throw const ValidationException(
+        'Homework title, subject, and description are required.',
+      );
+    }
+    _items[index] = item;
   }
 
   @override
@@ -230,6 +306,84 @@ class LocalHomeworkRepository implements HomeworkRepository {
       ),
     );
   }
+
+  @override
+  void submitWork(
+    AppUser actor,
+    HomeworkSubmission submission, {
+    required String classId,
+    Set<String> userClassIds = const {},
+  }) {
+    if (!AccessPolicy.canSubmitHomework(
+      actor,
+      studentId: submission.studentId,
+      classId: classId,
+      userClassIds: userClassIds,
+    )) {
+      throw const AccessDeniedException(
+        'Only the assigned student may submit this homework.',
+      );
+    }
+    if (submission.submissionText.trim().isEmpty) {
+      throw const ValidationException(
+        'Enter your submission text before submitting.',
+      );
+    }
+    final hwExists = _items.any((i) => i.id == submission.homeworkId && i.isPublished);
+    if (!hwExists) {
+      throw const ValidationException(
+        'Homework is not published or no longer exists.',
+      );
+    }
+    final existingIdx = _submissions.indexWhere(
+      (s) =>
+          s.homeworkId == submission.homeworkId &&
+          s.studentId == submission.studentId,
+    );
+    final saved = submission.copyWith(
+      status: HomeworkStatus.submitted,
+      submittedAt: submission.submittedAt ?? DateTime.now(),
+    );
+    if (existingIdx == -1) {
+      _submissions.insert(0, saved);
+    } else {
+      _submissions[existingIdx] = saved;
+    }
+  }
+
+  @override
+  void reviewSubmission(
+    AppUser actor, {
+    required String submissionId,
+    required String classId,
+    required String feedback,
+  }) {
+    if (!AccessPolicy.canReviewHomeworkSubmission(actor, classId: classId)) {
+      throw const AccessDeniedException(
+        'Not authorized to review submissions for this class.',
+      );
+    }
+    final index = _submissions.indexWhere((s) => s.id == submissionId);
+    if (index == -1) {
+      throw ValidationException('Submission "$submissionId" not found.');
+    }
+    _submissions[index] = _submissions[index].copyWith(
+      status: HomeworkStatus.reviewed,
+      feedback: feedback.trim(),
+    );
+  }
+
+  void hydrate({
+    required List<HomeworkItem> items,
+    required List<HomeworkSubmission> submissions,
+  }) {
+    _items
+      ..clear()
+      ..addAll(items);
+    _submissions
+      ..clear()
+      ..addAll(submissions);
+  }
 }
 
 class LocalFeeRepository implements FeeRepository {
@@ -240,12 +394,49 @@ class LocalFeeRepository implements FeeRepository {
         _records.where((r) => AccessPolicy.canViewFeeRecord(user, r)),
       );
 
+  void _validate(FeeRecord record) {
+    if (record.studentId.trim().isEmpty || record.title.trim().isEmpty) {
+      throw const ValidationException('Student and fee title are required.');
+    }
+    if (record.amountDue < 0 || record.amountPaid < 0) {
+      throw const ValidationException('Fee amounts cannot be negative.');
+    }
+    if (record.amountPaid > record.amountDue) {
+      throw const ValidationException(
+        'Amount paid cannot exceed amount due.',
+      );
+    }
+  }
+
   @override
   void add(AppUser actor, FeeRecord record) {
     if (!AccessPolicy.canManageFees(actor)) {
       throw const AccessDeniedException('Only Admin/HOD can manage fee records.');
     }
-    _records.add(record);
+    _validate(record);
+    if (_records.any((r) => r.id == record.id)) {
+      throw ValidationException('Fee record "${record.id}" already exists.');
+    }
+    _records.insert(0, record);
+  }
+
+  @override
+  void update(AppUser actor, FeeRecord record) {
+    if (!AccessPolicy.canManageFees(actor)) {
+      throw const AccessDeniedException('Only Admin/HOD can update fee records.');
+    }
+    final index = _records.indexWhere((r) => r.id == record.id);
+    if (index == -1) {
+      throw ValidationException('Fee record "${record.id}" not found.');
+    }
+    _validate(record);
+    _records[index] = record;
+  }
+
+  void hydrate(List<FeeRecord> items) {
+    _records
+      ..clear()
+      ..addAll(items);
   }
 }
 
@@ -257,6 +448,22 @@ class LocalResultRepository implements ResultRepository {
         _results.where((r) => AccessPolicy.canViewResult(user, r)),
       );
 
+  void _validate(AcademicResult result) {
+    if (result.subject.trim().isEmpty || result.term.trim().isEmpty) {
+      throw const ValidationException(
+        'Subject and assessment period/term are required.',
+      );
+    }
+    if (result.maxMarks <= 0) {
+      throw const ValidationException('Maximum marks must be greater than 0.');
+    }
+    if (result.marksObtained < 0 || result.marksObtained > result.maxMarks) {
+      throw const ValidationException(
+        'Marks obtained must be between 0 and maximum marks.',
+      );
+    }
+  }
+
   @override
   void add(AppUser actor, AcademicResult result) {
     if (!AccessPolicy.canManageResults(actor, classId: result.classId)) {
@@ -264,7 +471,32 @@ class LocalResultRepository implements ResultRepository {
         'Not authorized to record results for this class.',
       );
     }
-    _results.add(result);
+    _validate(result);
+    if (_results.any((r) => r.id == result.id)) {
+      throw ValidationException('Result "${result.id}" already exists.');
+    }
+    _results.insert(0, result);
+  }
+
+  @override
+  void update(AppUser actor, AcademicResult result) {
+    if (!AccessPolicy.canManageResults(actor, classId: result.classId)) {
+      throw const AccessDeniedException(
+        'Not authorized to edit results for this class.',
+      );
+    }
+    final index = _results.indexWhere((r) => r.id == result.id);
+    if (index == -1) {
+      throw ValidationException('Result "${result.id}" not found.');
+    }
+    _validate(result);
+    _results[index] = result;
+  }
+
+  void hydrate(List<AcademicResult> items) {
+    _results
+      ..clear()
+      ..addAll(items);
   }
 }
 
@@ -338,7 +570,63 @@ class LocalEvaluationRepository implements EvaluationRepository {
         'Not authorized to evaluate this student.',
       );
     }
-    _evaluations.add(evaluation);
+    if (evaluation.term.trim().isEmpty) {
+      throw const ValidationException('Assessment period/term is required.');
+    }
+    for (final entry in evaluation.criteriaScores.entries) {
+      if (entry.value < 0 || entry.value > 100) {
+        throw ValidationException(
+          'Normalized score for "${entry.key}" must be between 0 and 100.',
+        );
+      }
+    }
+    final duplicate = _evaluations.any((e) => e.id == evaluation.id);
+    if (duplicate) {
+      throw ValidationException('Evaluation "${evaluation.id}" already exists.');
+    }
+    _evaluations.insert(0, evaluation);
+  }
+
+  @override
+  void update(AppUser actor, FacultyEvaluation evaluation) {
+    if (!AccessPolicy.canSubmitEvaluation(
+      actor,
+      classId: evaluation.classId,
+      studentId: evaluation.studentId,
+    )) {
+      throw const AccessDeniedException(
+        'Not authorized to modify this evaluation.',
+      );
+    }
+    final index = _evaluations.indexWhere((e) => e.id == evaluation.id);
+    if (index == -1) {
+      throw ValidationException('Evaluation "${evaluation.id}" not found.');
+    }
+    if (evaluation.term.trim().isEmpty) {
+      throw const ValidationException('Assessment period/term is required.');
+    }
+    for (final entry in evaluation.criteriaScores.entries) {
+      if (entry.value < 0 || entry.value > 100) {
+        throw ValidationException(
+          'Normalized score for "${entry.key}" must be between 0 and 100.',
+        );
+      }
+    }
+    _evaluations[index] = evaluation;
+  }
+
+  void hydrate({
+    ClassificationConfig? activePolicy,
+    required List<ClassificationConfig> policyHistory,
+    required List<FacultyEvaluation> evaluations,
+  }) {
+    _config = activePolicy ?? const ClassificationConfig();
+    _policyHistory
+      ..clear()
+      ..addAll(policyHistory);
+    _evaluations
+      ..clear()
+      ..addAll(evaluations);
   }
 }
 
@@ -362,11 +650,60 @@ class LocalAnnouncementRepository implements AnnouncementRepository {
 
   @override
   void publish(AppUser actor, Announcement announcement) {
-    if (!AccessPolicy.canPublishAnnouncement(actor)) {
+    if (!AccessPolicy.canManageAnnouncements(actor)) {
       throw const AccessDeniedException(
-        'Not authorized to publish announcements.',
+        'Only Admin/HOD can manage announcements.',
       );
     }
-    _announcements.add(announcement);
+    if (announcement.title.trim().isEmpty || announcement.body.trim().isEmpty) {
+      throw const ValidationException(
+        'Announcement title and message are required.',
+      );
+    }
+    if (_announcements.any((a) => a.id == announcement.id)) {
+      throw ValidationException(
+        'Announcement "${announcement.id}" already exists.',
+      );
+    }
+    _announcements.insert(0, announcement);
+  }
+
+  @override
+  void update(AppUser actor, Announcement announcement) {
+    if (!AccessPolicy.canManageAnnouncements(actor)) {
+      throw const AccessDeniedException(
+        'Only Admin/HOD can edit announcements.',
+      );
+    }
+    final index = _announcements.indexWhere((a) => a.id == announcement.id);
+    if (index == -1) {
+      throw ValidationException('Announcement "${announcement.id}" not found.');
+    }
+    if (announcement.title.trim().isEmpty || announcement.body.trim().isEmpty) {
+      throw const ValidationException(
+        'Announcement title and message are required.',
+      );
+    }
+    _announcements[index] = announcement;
+  }
+
+  @override
+  void archive(AppUser actor, String announcementId) {
+    if (!AccessPolicy.canManageAnnouncements(actor)) {
+      throw const AccessDeniedException(
+        'Only Admin/HOD can archive announcements.',
+      );
+    }
+    final index = _announcements.indexWhere((a) => a.id == announcementId);
+    if (index == -1) {
+      throw ValidationException('Announcement "$announcementId" not found.');
+    }
+    _announcements[index] = _announcements[index].copyWith(isArchived: true);
+  }
+
+  void hydrate(List<Announcement> items) {
+    _announcements
+      ..clear()
+      ..addAll(items);
   }
 }
